@@ -1,378 +1,30 @@
-# Eventos SAC + INOA: ajustes (código completo)
+# Eventos SAC + INOA: cópia, contagem por ativo e tipo do evento
 
-Todos os arquivos abaixo são **substituídos inteiros**: abra o arquivo no caminho indicado, apague tudo e
-cole o código da seção. A raiz é a pasta do projeto (`C:\PyProjects\CENTRAL_RF`).
+Os 2 arquivos abaixo são **substituídos inteiros**: abra o arquivo, apague tudo e cole o código da seção.
 
 O que muda:
 
-- **Tipos de instrumento** no `setup\Config\tipos_inoa.json` (`"tipos_instrumento"`); SWAP, CFF etc. ficam
-  de fora antes de tudo e só aparecem como contagem no console.
-- **Console enxuto**: tabela "INOA no período" e tabela "Tipos de evento sem tradução" (tipo e quantidade).
-- **Janela "Incluídos pelo INOA"** (Base, Ativo, Lastro, Data), aberta pelo quadro.
-- **Resgates**: a lista só abre quando clicar no quadro.
+- **Copiar** na janela dos Incluídos (e na dos Resgates, que usa a mesma janela):
+  - **duplo clique** numa célula: copia o valor (ex.: o código do ativo);
+  - **Ctrl+C**: copia as linhas marcadas (Ctrl/Shift + clique marca várias);
+  - **botão direito**: Copiar ativo · Copiar linha(s) marcada(s) · Copiar só os ativos · Copiar lista;
+  - botão **Copiar lista**: as linhas visíveis (respeita o filtro de base) com cabeçalho.
+  - Tudo sai separado por TAB, então cola direto no Excel em colunas. O rodapé mostra "✓ Copiado: ...".
+- **Contagem por ativo**: o quadro "Incluídos pelo INOA", o número da janela e os filtros por base contam
+  **ativos**, não lastros. Um ativo em LZ e XZ conta 1 vez no total (e 1 em cada base no filtro).
+  O quadro "Já no SAC" também passou a contar ativos. As tabelas do console continuam em lastros.
+- **Coluna "Tipo do evento"** na janela dos Incluídos (Juros + Amortização, Vencimento...), igual ao Excel.
 
 | # | Arquivo | Ação |
 |---|---|---|
-| 1 | `tasks\eventos_sac\aws\query_inoa.py` | substituir inteiro |
-| 2 | `tasks\eventos_sac\inoa\parametros.py` | substituir inteiro |
-| 3 | `tasks\eventos_sac\inoa\tipos.py` | substituir inteiro |
-| 4 | `tasks\eventos_sac\inoa\consulta.py` | substituir inteiro |
-| 5 | `tasks\eventos_sac\eventos_inoa.py` | substituir inteiro |
-| 6 | `app\pages\eventos_sac.py` | substituir inteiro |
-
-> O seu `tipos_inoa.json` não precisa ser editado: na primeira execução a Central acrescenta
-> `"tipos_instrumento": ["CRI", "CRA", "DEB", "NC"]` e renomeia `"tipos"` para `"tipos_evento"`,
-> mantendo o que você já tinha.
+| 1 | `tasks\eventos_sac\eventos_inoa.py` | substituir inteiro |
+| 2 | `app\pages\eventos_sac.py` | substituir inteiro |
 
 ---
 
-## 1. `tasks\eventos_sac\aws\query_inoa.py`
+## 1. `tasks\eventos_sac\eventos_inoa.py`
 
-Query do INOA agora traz o "tipo instrumento". Se você mexeu na query, mantenha essa coluna no SELECT.
-
-```python
-"""
-Queries do complemento INOA (Athena).
-
-QUERY_INOA: eventos do INOA no período (a sua query, com o período no lugar do dia fixo).
-    {data_de}  {data_ate}   aaaa-mm-dd, inclusive (filtra pela "data original")
-    O PARTITION BY não tem a "taxa": assim fica só a última atualização de cada evento.
-    "tipo instrumento" (CRI, CRA, DEB, SWAP...) filtra pelos tipos_instrumento do tipos_inoa.json.
-
-QUERY_INOA_FLUXO: fluxo completo dos lastros, com posição na base, dos ativos que o INOA trouxe.
-    É a query_eventos do SAC trocando "lastros com evento no intervalo" por
-    "lastros cujo codigo_clearing está na lista do INOA".
-    {base}  {ativos}  {posicao_de}  {posicao_ate_exclusivo}
-"""
-
-QUERY_INOA = """
-WITH eventos_filtrados AS (
-    SELECT *,
-        ROW_NUMBER() OVER (
-            PARTITION BY "código instrumento",
-                         "tipo",
-                         SUBSTR("data original", 1, 10)
-            ORDER BY "updated_at" DESC
-        ) AS rn
-    FROM "db_corp_custodiademercadodecapitais_ativosfundosestruturados_sor_01"."eventos_de_instrumentos"
-    WHERE SUBSTR("data original", 1, 10) BETWEEN '{data_de}' AND '{data_ate}'
-)
-SELECT "código instrumento",
-       "tipo instrumento",
-       "data original",
-       "data de efetivação",
-       "tipo",
-       "updated_at" AS "última atualização"
-FROM eventos_filtrados
-WHERE rn = 1
-ORDER BY "código instrumento", "data original"
-"""
-
-QUERY_INOA_FLUXO = """
-WITH
-lastros_com_posicao AS (
-    SELECT
-        posicao.codigo_ativo_lastro AS codigo_lastro,
-        posicao.sigla_sistema_origem,
-        MAX(CASE WHEN posicao.indicador_publico_privado = 'U' THEN 'S' ELSE 'N' END) AS titulo_publico
-    FROM db_corp_custodiademercadodecapitais_hubdadosinvesmentservices_sor_01.tbih3_posicao_fundo_renda_fixa posicao
-    WHERE posicao.sigla_sistema_origem = '{base}'
-      AND posicao.data_posicao >= TIMESTAMP '{posicao_de} 00:00:00'
-      AND posicao.data_posicao <  TIMESTAMP '{posicao_ate_exclusivo} 00:00:00'
-    GROUP BY posicao.codigo_ativo_lastro, posicao.sigla_sistema_origem
-),
-lastros_inoa AS (
-    SELECT DISTINCT
-        cad.codigo_lastro,
-        cad.sigla_sistema_origem,
-        p.titulo_publico
-    FROM db_corp_custodiademercadodecapitais_hubdadosinvesmentservices_sor_01.tbih3_cadastro_ativo_lastro_renda_fixa cad
-    INNER JOIN lastros_com_posicao p
-            ON p.codigo_lastro        = cad.codigo_lastro
-           AND p.sigla_sistema_origem = cad.sigla_sistema_origem
-    WHERE cad.sigla_sistema_origem = '{base}'
-      AND TRIM(cad.codigo_clearing) IN ({ativos})
-)
-SELECT
-    sel.codigo_lastro,
-    ev.data_evento,
-    ev.sigla_evento,
-    ev.percentual_juros_evento,
-    sel.sigla_sistema_origem,
-    cad_lastro.tipo_ativo,
-    cad_lastro.data_vencimento,
-    cad_lastro.codigo_clearing,
-    cad_lastro.indicador_compromissada,
-    sel.titulo_publico,
-    'INOA' AS origem_selecao
-FROM lastros_inoa sel
-LEFT JOIN db_corp_custodiademercadodecapitais_hubdadosinvesmentservices_sor_01.tbih3_cadastro_ativo_evento_renda_fixa ev
-       ON ev.codigo_lastro        = sel.codigo_lastro
-      AND ev.sigla_sistema_origem = sel.sigla_sistema_origem
-LEFT JOIN db_corp_custodiademercadodecapitais_hubdadosinvesmentservices_sor_01.tbih3_cadastro_ativo_lastro_renda_fixa cad_lastro
-       ON cad_lastro.codigo_lastro        = sel.codigo_lastro
-      AND cad_lastro.sigla_sistema_origem = sel.sigla_sistema_origem
-ORDER BY
-    cad_lastro.codigo_clearing,
-    sel.codigo_lastro,
-    ev.data_evento,
-    ev.sigla_evento
-"""
-```
-
----
-
-## 2. `tasks\eventos_sac\inoa\parametros.py`
-
-Lista padrão de tipos de instrumento (CRI, CRA, DEB, NC) e ExtraordinaryInterest = Juros.
-
-```python
-"""
-Parâmetros do complemento INOA (Eventos SAC). Ajuste aqui sem mexer no resto.
-"""
-
-DSN_ATHENA = "AWS Athena ODBC"
-DIAS_UTEIS_POSICAO = 7          # janela de posição: D-7 a D-1 úteis da data inicial (igual ao SAC)
-
-# Tradução dos tipos do INOA (arquivo editável em setup\Config).
-# Categorias aceitas:
-#   JUROS, AMORTIZACAO, VENCIMENTO -> evento: se só o INOA trouxe, inclui J + I mínimos
-#   RESGATE_ANTECIPADO             -> vai para a lista de Resgates antecipados (não inclui nada)
-#   IGNORAR                        -> descarta o tipo sem aviso
-NOME_TIPOS = "tipos_inoa.json"
-
-# Tipos de instrumento do INOA que entram (coluna "tipo instrumento"). Os outros (SWAP, CFF...) são
-# ignorados antes de tudo e só aparecem como contagem no console. A lista vale do tipos_inoa.json.
-TIPOS_INSTRUMENTO_PADRAO = ["CRI", "CRA", "DEB", "NC"]
-
-TIPOS_PADRAO = {
-    "InterestPayment": "JUROS",
-    "Amortization": "AMORTIZACAO",
-    "ExtraordinaryAmortization": "AMORTIZACAO",
-    "ExtraordinaryInterest": "JUROS",
-    "Maturity": "VENCIMENTO",
-    "TotalEarlyRedemption": "RESGATE_ANTECIPADO",
-}
-CATEGORIAS_EVENTO = {"JUROS", "AMORTIZACAO", "VENCIMENTO"}
-CATEGORIA_RESGATE = "RESGATE_ANTECIPADO"
-CATEGORIA_IGNORAR = "IGNORAR"
-ROTULO = {"JUROS": "Juros", "AMORTIZACAO": "Amortização", "VENCIMENTO": "Vencimento",
-          "RESGATE_ANTECIPADO": "Resgate antecipado"}
-
-# Arquivos gerados
-#   Upload: <Upload>\<BASE>\fluxo_INOA_<BASE>_<ini>_a_<fim>.txt (mesmo layout do upload do SAC)
-#   Saída:  <Saida>\INOA\<BASE>\  (Excel ANTES/DEPOIS das inclusões + INOA_<BASE>_<ini>_a_<fim>.xlsx)
-#   Resgates: <Eventos SAC>\Resgates\RESGATES_<ini>_a_<fim>.csv
-PREFIXO_UPLOAD = "fluxo_INOA"
-PASTA_SAIDA_INOA = "INOA"
-NOME_RESGATES = "RESGATES_{sufixo}.csv"
-```
-
----
-
-## 3. `tasks\eventos_sac\inoa\tipos.py`
-
-Lê/cria o tipos_inoa.json com "tipos_instrumento" e "tipos_evento"; converte o arquivo antigo sozinho.
-
-```python
-"""
-Configuração do INOA: setup\\Config\\tipos_inoa.json (criado com o padrão na 1ª vez).
-
-{
-  "tipos_instrumento": ["CRI", "CRA", "DEB", "NC"],     <- só esses tipos de instrumento entram
-  "tipos_evento": { "InterestPayment": "JUROS", ... }    <- tradução dos eventos
-}
-
-Arquivo antigo (só com "tipos") continua valendo: vira "tipos_evento", e a lista de instrumentos
-é acrescentada no arquivo com o padrão, para você editar.
-"""
-
-import json
-from pathlib import Path
-
-from core import configuracoes as cfg
-from . import parametros as P
-
-
-def arquivo_tipos() -> Path:
-    try:
-        pasta = cfg.pasta("config")
-    except KeyError:
-        pasta = cfg.pasta_raiz() / "Config"
-    pasta.mkdir(parents=True, exist_ok=True)
-    return pasta / P.NOME_TIPOS
-
-
-def _padrao() -> dict:
-    return {"tipos_instrumento": list(P.TIPOS_INSTRUMENTO_PADRAO), "tipos_evento": dict(P.TIPOS_PADRAO)}
-
-
-def _gravar(caminho: Path, dados: dict) -> None:
-    caminho.write_text(json.dumps(dados, ensure_ascii=False, indent=2), encoding="utf-8")
-
-
-def garantir_tipos() -> Path:
-    """Cria o arquivo, ou acrescenta as chaves que faltam (sem mexer no que você já configurou)."""
-    caminho = arquivo_tipos()
-    if not caminho.exists():
-        _gravar(caminho, _padrao())
-        return caminho
-    try:
-        dados = json.loads(caminho.read_text(encoding="utf-8"))
-    except ValueError:
-        return caminho                      # com erro: carregar_tipos() avisa
-    if not isinstance(dados, dict):
-        return caminho
-    mudou = False
-    if "tipos_evento" not in dados:
-        dados["tipos_evento"] = dados.pop("tipos", None) or dict(P.TIPOS_PADRAO)
-        mudou = True
-    if "tipos_instrumento" not in dados:
-        dados = {"tipos_instrumento": list(P.TIPOS_INSTRUMENTO_PADRAO), **dados}
-        mudou = True
-    if mudou:
-        _gravar(caminho, dados)
-    return caminho
-
-
-def carregar_tipos() -> tuple[list[str], dict[str, str]]:
-    """(tipos de instrumento aceitos, {"interestpayment": "JUROS", ...}).
-    Na tradução, o padrão de parametros.py vale para o que não estiver no arquivo; o arquivo ganha."""
-    caminho = garantir_tipos()
-    try:
-        dados = json.loads(caminho.read_text(encoding="utf-8"))
-        instrumentos = [str(t).strip().upper() for t in dados.get("tipos_instrumento", []) if str(t).strip()]
-        eventos = dados.get("tipos_evento", dados.get("tipos", {}))
-        mapa = {str(k).strip().lower(): str(v).strip().upper() for k, v in P.TIPOS_PADRAO.items()}
-        mapa.update({str(k).strip().lower(): str(v).strip().upper() for k, v in eventos.items()})
-    except (ValueError, AttributeError, TypeError) as exc:
-        raise ValueError(f"{caminho.name} com erro de formato ({exc}). Corrija ou apague para recriar.") from None
-    if not instrumentos:
-        raise ValueError(f"{caminho.name}: a lista \"tipos_instrumento\" está vazia.")
-    return instrumentos, mapa
-```
-
----
-
-## 4. `tasks\eventos_sac\inoa\consulta.py`
-
-Padroniza a coluna "tipo instrumento" e explica no erro qual coluna faltou.
-
-```python
-"""Consultas do INOA no Athena: eventos do período e fluxo dos lastros dos ativos."""
-
-import re
-import unicodedata
-
-import pandas as pd
-
-from app.worker import Falha
-from . import parametros as P
-from ..aws.query_inoa import QUERY_INOA, QUERY_INOA_FLUXO
-
-_SEGURO = re.compile(r"^[A-Z0-9]+$")
-
-
-def _sem_acento(texto) -> str:
-    t = unicodedata.normalize("NFKD", str(texto))
-    t = "".join(c for c in t if not unicodedata.combining(c))
-    return re.sub(r"\s+", "_", t.strip().lower())
-
-
-def executar_query(query: str) -> pd.DataFrame:
-    """Roda a query pelo ODBC. A conexão é sempre fechada, mesmo com erro."""
-    try:
-        import pyodbc
-    except ImportError:
-        raise Falha("O pacote pyodbc não está instalado (pip install pyodbc).") from None
-    conexao = None
-    try:
-        conexao = pyodbc.connect(f"DSN={P.DSN_ATHENA}", timeout=30)
-        cursor = conexao.cursor()
-        cursor.execute(query)
-        colunas = [c[0] for c in cursor.description]
-        linhas = cursor.fetchall()
-        cursor.close()
-        return pd.DataFrame.from_records(linhas, columns=colunas)
-    except pyodbc.Error as exc:
-        raise Falha(f"Erro no Athena (INOA): {exc}. Confira as credenciais na tela AWS.") from None
-    finally:
-        if conexao is not None:
-            conexao.close()
-
-
-def janela_posicao(data_inicial) -> tuple[pd.Timestamp, pd.Timestamp]:
-    """D-7 a D-1 dias úteis ANBIMA da data inicial (mesma regra do SAC)."""
-    from bizdays import Calendar
-
-    cal = Calendar.load(name="ANBIMA")
-    ontem = (pd.Timestamp(data_inicial).normalize() - pd.Timedelta(days=1)).strftime("%Y-%m-%d")
-    d1 = pd.Timestamp(cal.preceding(ontem))
-    d7 = pd.Timestamp(cal.offset(d1.strftime("%Y-%m-%d"), -(P.DIAS_UTEIS_POSICAO - 1)))
-    return d7, d1
-
-
-def buscar_eventos_inoa(ini: pd.Timestamp, fim: pd.Timestamp) -> pd.DataFrame:
-    """Eventos do INOA no período, com colunas padronizadas:
-    ativo, data (data original), efetivacao, tipo, atualizacao."""
-    q = QUERY_INOA.replace("{data_de}", f"{ini:%Y-%m-%d}").replace("{data_ate}", f"{fim:%Y-%m-%d}")
-    return normalizar_inoa(executar_query(q))
-
-
-def normalizar_inoa(df: pd.DataFrame) -> pd.DataFrame:
-    df = df.copy()
-    df.columns = [_sem_acento(c) for c in df.columns]
-    nomes = {"codigo_instrumento": "ativo", "tipo_instrumento": "instrumento",
-             "data_original": "data", "data_de_efetivacao": "efetivacao",
-             "tipo": "tipo", "ultima_atualizacao": "atualizacao", "updated_at": "atualizacao"}
-    df = df.rename(columns={c: n for c, n in nomes.items() if c in df.columns})
-    faltando = [c for c in ("ativo", "instrumento", "data", "tipo") if c not in df.columns]
-    if faltando:
-        originais = {"ativo": "código instrumento", "instrumento": "tipo instrumento", "data": "data original", "tipo": "tipo"}
-        raise Falha(f"A query do INOA não trouxe a(s) coluna(s): {', '.join(originais[c] for c in faltando)}. "
-                    "Confira tasks/eventos_sac/aws/query_inoa.py.")
-    for col in ("data", "efetivacao"):
-        if col in df.columns:
-            df[col] = pd.to_datetime(df[col].astype(str).str[:10], errors="coerce")
-    df["atualizacao"] = pd.to_datetime(df.get("atualizacao"), errors="coerce") if "atualizacao" in df.columns else pd.NaT
-    df["ativo"] = df["ativo"].astype(str).str.strip().str.upper()
-    df["tipo"] = df["tipo"].astype(str).str.strip()
-    df["instrumento"] = df["instrumento"].fillna("").astype(str).str.strip().str.upper()
-    df = df[df["data"].notna() & (df["ativo"] != "")]
-    # mesma regra do ROW_NUMBER: fica a atualização mais recente de cada ativo + tipo + data
-    df = (df.sort_values("atualizacao", ascending=False, na_position="last")
-            .drop_duplicates(["ativo", "tipo", "data"]).reset_index(drop=True))
-    return df
-
-
-def ativos_seguros(ativos) -> tuple[list[str], list[str]]:
-    """Separa os códigos que podem entrar na query (letras e números) dos inválidos."""
-    ok, ruins = [], []
-    for a in sorted(set(ativos)):
-        (ok if _SEGURO.match(a) else ruins).append(a)
-    return ok, ruins
-
-
-def buscar_fluxo(base: str, ativos: list[str], ini: pd.Timestamp) -> pd.DataFrame:
-    """Fluxo completo dos lastros com posição na base (D-7 a D-1) dos ativos do INOA."""
-    if not ativos:
-        return pd.DataFrame()
-    if not _SEGURO.match(base):
-        raise Falha(f"Base inválida: {base!r}")
-    de, ate = janela_posicao(ini)
-    um = pd.Timedelta(days=1)
-    q = (QUERY_INOA_FLUXO.replace("{base}", base)
-         .replace("{ativos}", ", ".join(f"'{a}'" for a in ativos))
-         .replace("{posicao_de}", f"{de:%Y-%m-%d}")
-         .replace("{posicao_ate_exclusivo}", f"{ate + um:%Y-%m-%d}"))
-    return executar_query(q)
-```
-
----
-
-## 5. `tasks\eventos_sac\eventos_inoa.py`
-
-Filtro por tipo de instrumento, tabelinhas no console e a lista dos incluídos para a janela.
+Contagem por ativo (o mesmo ativo em 2 bases conta 1 vez) e o tipo do evento na lista dos incluídos.
 
 ```python
 """
@@ -538,12 +190,15 @@ def executar(params: dict, ctx) -> str:
         comp = gravar_comparacao(res, pasta_saida / P.PASTA_SAIDA_INOA / base, ini, fim)
         arquivos.append(comp)
 
-        incluidos += [{"base": base, "ativo": c["ativo"], "lastro": c["lastro"], "data": c["data"]}
+        incluidos += [{"base": base, "ativo": c["ativo"], "lastro": c["lastro"], "tipos": c["tipos"], "data": c["data"]}
                       for c in res.comparacao if c["situacao"] == "INCLUIDO"]
         n_inc = len({c["lastro"] for c in res.comparacao if c["situacao"] == "INCLUIDO"})
         n_sac = len({c["lastro"] for c in res.comparacao if c["situacao"] == "SAC"})
         n_fora = len({c["lastro"] for c in res.comparacao if c["situacao"] not in ("INCLUIDO", "SAC")})
-        resumo_bases[base] = {"incluidos": n_inc, "sac": n_sac, "fora": n_fora, "sem_posicao": res.sem_posicao}
+        resumo_bases[base] = {"incluidos": n_inc, "sac": n_sac, "fora": n_fora, "sem_posicao": res.sem_posicao,
+                              # ativos (não lastros): o mesmo ativo em 2 bases conta 1 vez no total
+                              "ativos_inc": {c["ativo"] for c in res.comparacao if c["situacao"] == "INCLUIDO"},
+                              "ativos_sac": {c["ativo"] for c in res.comparacao if c["situacao"] == "SAC"}}
         ctx.table(f"INOA · {base}", [
             ("Já no SAC (lastros)", n_sac),
             ("Incluídos: J + I mínimos (lastros)", n_inc),
@@ -577,14 +232,17 @@ def executar(params: dict, ctx) -> str:
         "linhas": int(len(bruto)),
         "instrumentos": instrumentos,
         "incluidos_lista": incluidos,
-        "ja_sac": sum(r["sac"] for r in resumo_bases.values()),
-        "incluidos": {b: r["incluidos"] for b, r in resumo_bases.items()},
+        "ja_sac": len(set().union(*[r["ativos_sac"] for r in resumo_bases.values()])),
+        "incluidos": {b: len(r["ativos_inc"]) for b, r in resumo_bases.items()},
+        "incluidos_total": len(set().union(*[r["ativos_inc"] for r in resumo_bases.values()])),
         "resgates": lista_resgates,
         "arquivo_resgates": str(arq_resgates),
         "avisos": avisos,
     })
 
-    msg_inoa = f"INOA: {total_inc} lastro(s) incluído(s), {len(lista_resgates)} resgate(s) antecipado(s)."
+    n_ativos_inc = holder["incluidos_total"]
+    msg_inoa = (f"INOA: {n_ativos_inc} ativo(s) incluído(s) ({total_inc} lastro(s)), "
+                f"{len(lista_resgates)} resgate(s) antecipado(s).")
     if falha_sac:
         raise Falha(f"{falha_sac} {msg_inoa}")
     return f"{msg_sac.rstrip('.')}. {msg_inoa}" if msg_sac else msg_inoa
@@ -592,9 +250,9 @@ def executar(params: dict, ctx) -> str:
 
 ---
 
-## 6. `app\pages\eventos_sac.py`
+## 2. `app\pages\eventos_sac.py`
 
-Janela dos Incluídos pelo INOA, "Ver ›" nos quadros clicáveis e lista de resgates fechada até o clique.
+Janela com cópia (duplo clique, Ctrl+C, botão direito e "Copiar lista"), contagem por ativo e a coluna "Tipo do evento".
 
 ```python
 """
@@ -614,7 +272,7 @@ import config
 from core import configuracoes as cfg
 
 from .. import icons, theme
-from ..qt import QtCore, QtWidgets, Qt, Signal
+from ..qt import QtCore, QtGui, QtWidgets, Qt, Signal
 from ..widgets import (ChipGroup, Field, GhostButton, IconButton, LogConsole, Panel, PrimaryButton,
                        SwitchRow, hline, label, open_path)
 from .base import BasePage
@@ -747,12 +405,14 @@ class ListaDialog(W.QDialog):
 
     def __init__(self, parent, titulo: str, tom: str, texto: str, colunas: list[str], larg: list[int],
                  esticar: int, linhas: list[list], bases_por_linha: list[list[str]], rodape: str,
-                 botao: tuple[str, str, object] | None = None, negrito: int = 0, centro: tuple = ()):
+                 botao: tuple[str, str, object] | None = None, negrito: int = 0, centro: tuple = (),
+                 col_ativo: int = 0):
         super().__init__(parent)
         self.setWindowFlags(Qt.WindowType.Dialog | Qt.WindowType.FramelessWindowHint)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setModal(True)
         self._bases_por_linha = bases_por_linha
+        self._colunas, self._linhas, self._col_ativo = colunas, linhas, col_ativo
         t = theme.current()
         cor = {"warn": (t["warn"], t["warn_soft"]), "accent": (t["accent"], t["accent_soft"])}.get(tom, (t["accent"], t["accent_soft"]))
 
@@ -770,7 +430,8 @@ class ListaDialog(W.QDialog):
         dot = W.QLabel()
         dot.setFixedSize(8, 8)
         dot.setStyleSheet(f"background:{cor[0]}; border-radius:4px;")
-        cnt = W.QLabel(str(len(linhas)))
+        n_ativos = len({str(lin[col_ativo]) for lin in linhas})
+        cnt = W.QLabel(f"{n_ativos} ativo{'s' if n_ativos != 1 else ''}")
         cnt.setStyleSheet(f"background:{cor[1]}; color:{cor[0]}; border-radius:9px; padding:1px 8px; font-weight:700;")
         fechar_x = W.QPushButton("✕")
         fechar_x.setFlat(True)
@@ -787,7 +448,9 @@ class ListaDialog(W.QDialog):
         todas = sorted({b for bs in bases_por_linha for b in bs},
                        key=lambda b: _bases().index(b) if b in _bases() else 9)
         self.filtros = Filtros([["Todos"] + todas], [True])
-        self.filtros.contar(0, {"Todos": len(linhas), **{b: sum(1 for bs in bases_por_linha if b in bs) for b in todas}})
+        def ativos(filtro):   # contagem por ATIVO: o mesmo ativo em 2 lastros/bases conta 1 vez
+            return len({str(lin[col_ativo]) for lin, bs in zip(linhas, bases_por_linha) if filtro(bs)})
+        self.filtros.contar(0, {"Todos": ativos(lambda bs: True), **{b: ativos(lambda bs, b=b: b in bs) for b in todas}})
         self.filtros.changed.connect(self._filtrar)
         lay.addWidget(self.filtros)
 
@@ -799,10 +462,27 @@ class ListaDialog(W.QDialog):
             for c, v in enumerate(valores):
                 self.tb.setItem(r, c, item(v, AL_C if c in centro else None, negrito=(c == negrito)))
         self.tb.setMinimumHeight(min(10, max(3, len(linhas))) * 31 + 34)
+        # cópia: Ctrl+C (linhas marcadas), duplo clique (célula), botão direito (ativo / linha / tudo)
+        self.tb.setSelectionMode(W.QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.tb.setToolTip("Duplo clique copia a célula · Ctrl+C copia as linhas marcadas · botão direito: mais opções")
+        self.tb.cellDoubleClicked.connect(lambda r, c: self._copiar(self.tb.item(r, c).text(), "célula"))
+        self.tb.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.tb.customContextMenuRequested.connect(self._menu)
+        atalho = QtGui.QShortcut(QtGui.QKeySequence(QtGui.QKeySequence.StandardKey.Copy), self.tb)
+        atalho.activated.connect(self._copiar_selecao)
         lay.addWidget(self.tb, 1)
 
         rod = W.QHBoxLayout()
-        rod.addWidget(label(rodape, "Hint"), 1)
+        self._rodape = rodape
+        self.lb_rodape = label(rodape, "Hint")
+        rod.addWidget(self.lb_rodape, 1)
+        bt_copiar = W.QPushButton("Copiar lista")
+        bt_copiar.setCursor(Qt.CursorShape.PointingHandCursor)
+        bt_copiar.setToolTip("Copia as linhas visíveis, com cabeçalho (cola direto no Excel)")
+        bt_copiar.setStyleSheet(f"background:transparent; color:{t['ink']}; border:1px solid {t['border']};"
+                                f"border-radius:8px; padding:7px 14px; font-weight:600;")
+        bt_copiar.clicked.connect(self._copiar_tudo)
+        rod.addWidget(bt_copiar)
         if botao:
             texto_bt, icone, acao = botao
             bt = GhostButton(texto_bt, icone)
@@ -816,6 +496,47 @@ class ListaDialog(W.QDialog):
         rod.addWidget(bt_ok)
         lay.addLayout(rod)
         self.resize(sum(x or 200 for x in larg) + 80, min(620, 260 + 31 * len(linhas)))
+
+    # ---- cópia (texto separado por TAB: cola direto no Excel) ----
+    def _linhas_visiveis(self) -> list[int]:
+        return [r for r in range(self.tb.rowCount()) if not self.tb.isRowHidden(r)]
+
+    def _texto(self, linhas: list[int], cabecalho: bool) -> str:
+        saida = ["\t".join(self._colunas)] if cabecalho else []
+        saida += ["\t".join(str(v) for v in self._linhas[r]) for r in linhas]
+        return "\n".join(saida)
+
+    def _copiar(self, texto: str, oque: str):
+        QtWidgets.QApplication.clipboard().setText(texto)
+        curto = texto if len(texto) <= 40 and "\n" not in texto else oque
+        self.lb_rodape.setText(f"✓ Copiado: {curto}")
+        QtCore.QTimer.singleShot(2500, lambda: self.lb_rodape.setText(self._rodape))
+
+    def _copiar_selecao(self):
+        linhas = sorted({i.row() for i in self.tb.selectedIndexes() if not self.tb.isRowHidden(i.row())})
+        if linhas:
+            self._copiar(self._texto(linhas, False), f"{len(linhas)} linha(s)")
+
+    def _copiar_tudo(self):
+        linhas = self._linhas_visiveis()
+        self._copiar(self._texto(linhas, True), f"{len(linhas)} linha(s) com cabeçalho")
+
+    def _menu(self, pos):
+        r = self.tb.rowAt(pos.y())
+        menu = W.QMenu(self)
+        if r >= 0:
+            if not self.tb.item(r, 0).isSelected():
+                self.tb.selectRow(r)
+            ativo = str(self._linhas[r][self._col_ativo])
+            menu.addAction(f"Copiar ativo  ({ativo})", lambda: self._copiar(ativo, "ativo"))
+            menu.addAction("Copiar linha(s) marcada(s)", self._copiar_selecao)
+            visiveis = self._linhas_visiveis()
+            ativos = list(dict.fromkeys(str(self._linhas[i][self._col_ativo]) for i in visiveis))
+            menu.addAction(f"Copiar só os ativos ({len(ativos)})",
+                           lambda: self._copiar("\n".join(ativos), f"{len(ativos)} ativo(s)"))
+            menu.addSeparator()
+        menu.addAction("Copiar lista (com cabeçalho)", self._copiar_tudo)
+        menu.exec(self.tb.viewport().mapToGlobal(pos))
 
     def _filtrar(self):
         base = self.filtros.escolha(0)
@@ -1033,8 +754,8 @@ class EventosSACPage(BasePage):
     def _atualizar_quadros(self, r: dict):
         inc = r.get("incluidos", {})
         self.t_inoa.set(r.get("ativos", 0), "ativos " + "/".join(r.get("instrumentos", [])))
-        self.t_sac.set(r.get("ja_sac", 0), "lastros · o SAC vale")
-        self.t_inc.set(sum(inc.values()), " · ".join(f"{b} {n}" for b, n in inc.items()) or "nenhum")
+        self.t_sac.set(r.get("ja_sac", 0), "ativos · o SAC vale")
+        self.t_inc.set(r.get("incluidos_total", 0), " · ".join(f"{b} {n}" for b, n in inc.items()) or "nenhum")
         self.t_resg.set(len(r.get("resgates", [])), "fora do upload")
 
     def _alternar_resgates(self):
@@ -1091,12 +812,12 @@ class EventosSACPage(BasePage):
         upload = _pasta("eventos_upload", "Eventos SAC/Upload")
         ListaDialog(
             self, "Incluídos pelo INOA", "accent",
-            "Lastros que só o INOA trouxe e ganharam J + I mínimos. Vão para o fluxo_INOA_<BASE>.txt.",
-            ["Base", "Ativo", "Lastro", "Data"], [70, 150, 0, 120], 2,
-            [[x["base"], x["ativo"], x["lastro"], x["data"].strftime("%d/%m/%Y")] for x in inc],
+            "Ativos que só o INOA trouxe: cada lastro ganhou J + I mínimos e vai para o fluxo_INOA_<BASE>.txt.",
+            ["Base", "Ativo", "Lastro", "Tipo do evento", "Data"], [60, 130, 90, 0, 100], 3,
+            [[x["base"], x["ativo"], x["lastro"], x.get("tipos", ""), x["data"].strftime("%d/%m/%Y")] for x in inc],
             [[x["base"]] for x in inc], "Eventos SAC\\Upload\\<BASE>",
             ("Abrir pasta", "folder", lambda: open_path(upload)),
-            negrito=1, centro=(0, 3),
+            negrito=1, centro=(0, 4), col_ativo=1,
         ).exec_central()
 
     def _abrir_tipos(self):
@@ -1160,9 +881,8 @@ class EventosSACPage(BasePage):
 
 ## Teste
 
-1. Rode um dia com **Complementar com INOA** ligado.
-2. No console, confira as tabelas **INOA no período** (considerados e ignorados por tipo de instrumento) e
-   **Tipos de evento sem tradução**.
-3. Abra o `setup\Config\tipos_inoa.json`: deve ter `"tipos_instrumento"` e `"tipos_evento"`.
-4. Clique em **Incluídos pelo INOA → Ver ›**: abre a janela com Base, Ativo, Lastro e Data.
-5. A lista de **Resgates** deve estar fechada no fim; clique no quadro para abrir.
+1. Rode com o INOA ligado e clique em **Incluídos pelo INOA → Ver ›**.
+2. Confira a coluna **Tipo do evento** e o número de **ativos** no topo da janela.
+3. Dê duplo clique num ativo e cole no Notepad: vem só o código.
+4. Clique em **Copiar lista** e cole no Excel: vem com cabeçalho, uma coluna por campo.
+5. Se um ativo estiver em duas bases, ele aparece em duas linhas (uma por lastro), mas conta 1 vez no quadro.
