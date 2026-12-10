@@ -1,0 +1,15 @@
+    def _menu(self, pos):
+        r = self.tb.rowAt(pos.y())
+        t = theme.current()
+        menu = W.QMenu(self)
+        # cores do tema (sem isso o Windows desenha o menu escuro com texto escuro)
+        menu.setWindowFlags(menu.windowFlags() | Qt.WindowType.FramelessWindowHint | Qt.WindowType.NoDropShadowWindowHint)
+        menu.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        menu.setStyleSheet(f"""
+            QMenu {{ background:{t['surface']}; border:1px solid {t['border_strong']}; border-radius:10px;
+                     padding:5px; font-size:12px; }}
+            QMenu::item {{ color:{t['ink']}; background:transparent; padding:7px 16px 7px 12px; border-radius:6px; }}
+            QMenu::item:selected {{ background:{t['accent_soft']}; color:{t['accent_text']}; }}
+            QMenu::item:disabled {{ color:{t['ink_faint']}; }}
+            QMenu::separator {{ height:1px; background:{t['border']}; margin:4px 8px; }}
+        """)
