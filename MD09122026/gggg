@@ -1,1 +1,8 @@
+
+python -c "import sys; from app.qt import QtWidgets; qa = QtWidgets.QApplication(sys.argv); from app.pages.premio import PremioPage; p = PremioPage(); p.refresh_icons(); p.on_shown(); print('PREMIO OK 2')"
+
+
 python -c "import sys; from app.qt import QtWidgets; qa = QtWidgets.QApplication(sys.argv); from app.pages.premio import PremioPage; PremioPage(); print('PREMIO OK')"
+
+
+            import traceback; traceback.print_exc()
