@@ -1,0 +1,1 @@
+python -c "import sys; from app.qt import QtWidgets; qa = QtWidgets.QApplication(sys.argv); from app.pages.premio import PremioPage; PremioPage(); print('PREMIO OK')"
