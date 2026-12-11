@@ -1,19 +1,532 @@
-# Ícone do menu (se ainda não existir no app/icons.py)
-icons._PATHS.setdefault("award", '<circle cx="12" cy="9" r="6"/><path d="M8.6 13.8 7 21.5l5-2.8 5 2.8-1.6-7.7"/>')
-icons._PATHS.setdefault("calendar", '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/>')
+# Prêmio manual: popup de ativos e sem quadro laranja
+
+**O que muda:**
+- **Modo Manual:**
+  - o painel mostra só um **resumo dos ativos** (até 3, com "+ N ativos") e o botão **Editar ativos**;
+  - a lista de ativo, PU e data, com **Colar do Excel**, abre num **popup no centro da tela**;
+  - o popup confere os dados ao clicar em **Aplicar** (ativo repetido, PU vazio...) e mostra o erro nele mesmo;
+  - **Cancelar** não muda nada;
+  - se você aplicar uma mudança depois de calcular, o **Gerar MTCAIXA** trava até recalcular;
+  - se clicar em **Calcular prévia** sem ativos, o popup abre sozinho.
+- **Os dois modos:** sai o quadro laranja "Valor".
+
+Só muda o arquivo **`app/pages/premio.py`**. Em cada passo: **procure** o primeiro bloco e **troque** pelo segundo.
+
+---
+
+## 1. Textos e limites (topo do arquivo)
+
+**Procure** a linha `HINT_ATIVOS = ...`:
+
+```python
+HINT_ATIVOS = "PU do prêmio por unidade. A data de pagamento pode ser futura."
+```
+
+**Troque por:**
+
+```python
+HINT_ATIVOS = ("PU do prêmio por unidade. A data de pagamento pode ser futura. "
+               "Colar do Excel: colunas Ativo, PU e Data (a data é opcional).")
+```
+
+**Procure** a linha `MAX_LINHAS_VISIVEIS = 5`:
+
+```python
+MAX_LINHAS_VISIVEIS = 5
+```
+
+**Troque por:**
+
+```python
+MAX_LINHAS_VISIVEIS = 10     # linhas visíveis no popup de ativos (passando disso, rola)
+MAX_RESUMO = 3               # ativos listados no resumo do painel
+```
+
+## 2. `class EditorAtivos`: quantas linhas aparecem
+
+**Procure** o começo do `__init__` da `EditorAtivos`:
+
+```python
+    def __init__(self):
+        super().__init__()
+        lay = W.QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(6)
+
+        cab = W.QHBoxLayout()
+```
+
+**Troque por:**
+
+```python
+    def __init__(self, max_visiveis: int = MAX_LINHAS_VISIVEIS):
+        super().__init__()
+        self._max = max_visiveis
+        lay = W.QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(6)
+
+        cab = W.QHBoxLayout()
+```
+
+**Procure** (no método `_ajustar_altura`, logo abaixo):
+
+```python
+        """Caixa da lista do tamanho das linhas (até MAX_LINHAS_VISIVEIS; passando disso, rola)."""
+        n = min(max(len(self._linhas), 1), MAX_LINHAS_VISIVEIS)
+```
+
+**Troque por:**
+
+```python
+        """Caixa da lista do tamanho das linhas (até self._max linhas; passando disso, rola)."""
+        n = min(max(len(self._linhas), 1), self._max)
+```
+
+## 3. Popup e resumo dos ativos (peças novas)
+
+**Procure** o cabeçalho da seção da tela e **coloque o bloco novo logo antes dele**. O resultado (bloco novo + cabeçalho) fica assim:
+
+```python
+# ---------------------------------------------------------------------------
+# Tela
+# ---------------------------------------------------------------------------
+class PremioPage(BasePage):
+```
+
+**Troque por:**
+
+```python
+def validar_ativos(itens: list[tuple[str, str, date]]) -> tuple[list[tuple[str, Decimal, date]], list[str]]:
+    """Confere as linhas (ativo, PU digitado, data). Linha toda vazia é ignorada.
+
+    Devolve ([(ativo, pu, data)], [erros]).
+    """
+    erros, ok, vistos = [], [], set()
+    for i, (ativo, pu_txt, data) in enumerate(itens, start=1):
+        ativo, pu_txt = (ativo or "").strip().upper(), (pu_txt or "").strip()
+        if not ativo and not pu_txt:
+            continue
+        if not ativo:
+            erros.append(f"Linha {i}: falta o código do ativo.")
+            continue
+        if not re.fullmatch(r"[A-Z0-9]+", ativo):
+            erros.append(f"Linha {i}: código do ativo inválido ({ativo}).")
+            continue
+        if ativo in vistos:
+            erros.append(f"{ativo} aparece mais de uma vez.")
+            continue
+        pu = _num(pu_txt)
+        if pu is None or pu <= 0:
+            erros.append(f"{ativo}: informe o PU do prêmio (maior que zero).")
+            continue
+        vistos.add(ativo)
+        ok.append((ativo, pu, data))
+    return ok, erros
 
 
+class DialogoAtivos(W.QDialog):
+    """Popup central para informar os ativos do prêmio manual (ativo, PU do prêmio, data de pagamento)."""
+
+    def __init__(self, parent, itens: list[tuple[str, str, date]]):
+        super().__init__(parent)
+        self.setWindowFlags(Qt.WindowType.Dialog | Qt.WindowType.FramelessWindowHint)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setModal(True)
+        self.itens = list(itens)            # resultado (só vale se o popup for aplicado)
+        t = theme.current()
+
+        fora = W.QVBoxLayout(self)
+        fora.setContentsMargins(0, 0, 0, 0)
+        card = W.QFrame()
+        card.setObjectName("PmModal")
+        card.setStyleSheet(f"#PmModal {{ background:{t['surface']}; border:1px solid {t['border']}; border-radius:14px; }}")
+        fora.addWidget(card)
+        lay = W.QVBoxLayout(card)
+        lay.setContentsMargins(22, 18, 22, 18)
+        lay.setSpacing(12)
+
+        topo = W.QHBoxLayout()
+        dot = W.QLabel()
+        dot.setFixedSize(8, 8)
+        dot.setStyleSheet(f"background:{t['accent']}; border-radius:4px;")
+        self.cnt = W.QLabel()
+        self.cnt.setStyleSheet(f"background:{t['accent_soft']}; color:{t['accent_text']}; border-radius:9px;"
+                               f"padding:1px 8px; font-weight:700;")
+        fechar_x = W.QPushButton("✕")
+        fechar_x.setFlat(True)
+        fechar_x.setCursor(Qt.CursorShape.PointingHandCursor)
+        fechar_x.setStyleSheet(f"color:{t['ink_muted']}; border:none; font-size:14px; padding:2px 6px;")
+        fechar_x.clicked.connect(self.reject)
+        for w_ in (dot, label("Ativos do prêmio manual", "PanelTitle"), self.cnt):
+            topo.addWidget(w_)
+        topo.addStretch(1)
+        topo.addWidget(fechar_x)
+        lay.addLayout(topo)
+        lay.addWidget(label(HINT_ATIVOS, "Hint", wrap=True))
+
+        self.editor = EditorAtivos()
+        if itens:
+            self.editor._remover_tudo()
+            for ativo, pu, data in itens:
+                self.editor.adicionar(ativo, pu, data, focar=False)
+        self.editor.changed.connect(self._contar)
+        self.editor.bt_colar.clicked.connect(self._colou)
+        lay.addWidget(self.editor)
+
+        self.lb_erro = W.QLabel()
+        self.lb_erro.setWordWrap(True)
+        self.lb_erro.setStyleSheet(f"color:{t['danger']}; font-size:12px; font-weight:600;")
+        self.lb_erro.setVisible(False)
+        lay.addWidget(self.lb_erro)
+
+        rod = W.QHBoxLayout()
+        rod.setSpacing(8)
+        bt_limpar = W.QPushButton("Limpar tudo")
+        bt_cancelar = W.QPushButton("Cancelar")
+        bt_aplicar = W.QPushButton("Aplicar")
+        contorno = (f"background:transparent; color:{t['ink']}; border:1px solid {t['border']};"
+                    f"border-radius:8px; padding:7px 14px; font-weight:600;")
+        bt_limpar.setStyleSheet(contorno.replace(t["ink"], t["ink_muted"], 1))
+        bt_cancelar.setStyleSheet(contorno)
+        bt_aplicar.setStyleSheet(f"background:{t['accent']}; color:#fff; border:none; border-radius:8px;"
+                                 f"padding:8px 22px; font-weight:600;")
+        for b in (bt_limpar, bt_cancelar, bt_aplicar):
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            b.setAutoDefault(False)          # Enter nos campos não fecha o popup
+        bt_limpar.clicked.connect(self._limpar)
+        bt_cancelar.clicked.connect(self.reject)
+        bt_aplicar.clicked.connect(self._aplicar)
+        rod.addWidget(bt_limpar)
+        rod.addStretch(1)
+        rod.addWidget(bt_cancelar)
+        rod.addWidget(bt_aplicar)
+        lay.addLayout(rod)
+
+        self._contar()
+        self.setMinimumWidth(560)
+        self.adjustSize()
+
+    def _valores(self) -> list[tuple[str, str, date]]:
+        return [l.valores() for l in self.editor.linhas()]
+
+    def _contar(self):
+        n = sum(1 for a, p, _ in self._valores() if a or p)
+        self.cnt.setText(f"{n} ativo{'s' if n != 1 else ''}")
+        self.lb_erro.setVisible(False)
+
+    def _colou(self):
+        if not interpretar_colagem(W.QApplication.clipboard().text()):
+            self.lb_erro.setText("Nada para colar. Copie no Excel as colunas Ativo, PU e Data (a data é opcional).")
+            self.lb_erro.setVisible(True)
+
+    def _limpar(self):
+        self.editor._remover_tudo()
+        self.editor.adicionar()
+
+    def _aplicar(self):
+        valores = self._valores()
+        _, erros = validar_ativos(valores)
+        if erros:
+            extra = f"  ... e mais {len(erros) - 4}" if len(erros) > 4 else ""
+            self.lb_erro.setText("\n".join(erros[:4]) + extra)
+            self.lb_erro.setVisible(True)
+            return
+        self.itens = [(a.strip().upper(), p.strip(), d) for a, p, d in valores if a.strip() or p.strip()]
+        self.accept()
+
+    def exec_central(self) -> int:
+        janela = self.parent().window()
+        veu = W.QWidget(janela)
+        veu.setStyleSheet("background: rgba(6, 12, 36, 110);")
+        veu.setGeometry(janela.rect())
+        veu.show()
+        geo = janela.frameGeometry()
+        self.move(geo.center() - QtCore.QPoint(self.width() // 2, self.height() // 2))
+        try:
+            return self.exec()
+        finally:
+            veu.deleteLater()
 
 
+class ResumoAtivos(W.QFrame):
+    """Resumo dos ativos no painel (até MAX_RESUMO) e o botão que abre o popup."""
+
+    editar = Signal()
+
+    def __init__(self):
+        super().__init__()
+        self.setObjectName("PmResumo")
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setToolTip("Clique para informar ou editar os ativos")
+        self._lay = W.QVBoxLayout(self)
+        self._lay.setContentsMargins(10, 8, 10, 8)
+        self._lay.setSpacing(4)
+        self._grade = W.QGridLayout()
+        self._grade.setHorizontalSpacing(10)
+        self._grade.setVerticalSpacing(3)
+        self._grade.setColumnStretch(0, 1)
+        self._lay.addLayout(self._grade)
+        self.bt = W.QPushButton()
+        self.bt.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.bt.clicked.connect(self.editar)
+        self._lay.addWidget(self.bt)
+        self._itens: list = []
+        self.set([])
+
+    def mousePressEvent(self, event):  # noqa: N802 - clicar em qualquer lugar do quadro abre o popup
+        self.editar.emit()
+
+    def set(self, itens: list[tuple[str, str, date]]):
+        self._itens = list(itens)
+        while self._grade.count():
+            w_ = self._grade.takeAt(0).widget()
+            if w_ is not None:
+                w_.deleteLater()
+        t = theme.current()
+        if not itens:
+            vazio = label("Nenhum ativo informado.", "Hint")
+            self._grade.addWidget(vazio, 0, 0, 1, 3)
+            self.bt.setText("+ Informar ativos")
+        else:
+            for r, (ativo, pu, data) in enumerate(itens[:MAX_RESUMO]):
+                a = W.QLabel(ativo)
+                a.setStyleSheet(f"color:{t['ink']}; font-weight:700; font-size:12px;")
+                v = W.QLabel(f"PU {pu}")
+                v.setStyleSheet(f"color:{t['ink_muted']}; font-size:12px;")
+                d = W.QLabel(data.strftime("%d/%m/%Y"))
+                d.setStyleSheet(f"color:{t['ink_muted']}; font-size:12px;")
+                self._grade.addWidget(a, r, 0)
+                self._grade.addWidget(v, r, 1, Qt.AlignmentFlag.AlignRight)
+                self._grade.addWidget(d, r, 2)
+            if len(itens) > MAX_RESUMO:
+                mais = label(f"+ {len(itens) - MAX_RESUMO} ativo(s)", "Hint")
+                self._grade.addWidget(mais, MAX_RESUMO, 0, 1, 3)
+            self.bt.setText(f"Editar ativos ({len(itens)})")
+        self.restyle()
+
+    def restyle(self):
+        t = theme.current()
+        self.setStyleSheet(f"#PmResumo {{ background:{t['field']}; border:1px solid {t['border']}; border-radius:8px; }}"
+                           f"#PmResumo:hover {{ border-color:{t['border_strong']}; }}"
+                           f"#PmResumo QLabel {{ background: transparent; border: none; }}")
+        self.bt.setStyleSheet(f"QPushButton {{ background:{t['surface']}; color:{t['accent_text']};"
+                              f"border:1px solid {t['accent']}; border-radius:7px; padding:6px 10px;"
+                              f"font-weight:600; font-size:12px; margin-top:4px; }}"
+                              f"QPushButton:hover {{ background:{t['accent_soft']}; }}")
 
 
+# ---------------------------------------------------------------------------
+# Tela
+# ---------------------------------------------------------------------------
+class PremioPage(BasePage):
+```
 
+## 4. Modo CETIP: tirar o quadro laranja (`def _parametros_cetip`)
 
+**Procure** e **apague** o bloco do quadro, deixando só a linha `body.addWidget(hline())`:
 
-python -c "import sys; from app.qt import QtWidgets; qa = QtWidgets.QApplication(sys.argv); from app.pages.premio import PremioPage; p = PremioPage(); p.refresh_icons(); p.on_shown(); print('PREMIO OK 2')"
+```python
+        teo = ", ".join(sorted(P.BASES_TEORICO))
+        self.box_valor = Caixa(lambda t: (
+            f'<span style="color:{t["accent_text"]}; font-weight:600;">Valor:</span> '
+            f'<span style="color:{t["ink_muted"]};">LZ e XZ lançam o valor da CETIP e conferem com o '
+            f'teórico (quantidade da posição × PU do prêmio, truncado em 2 casas). '
+            f'{teo} lança sempre o teórico.</span>'), "accent")
+        body.addWidget(self.box_valor)
 
+        body.addWidget(hline())
+```
 
-python -c "import sys; from app.qt import QtWidgets; qa = QtWidgets.QApplication(sys.argv); from app.pages.premio import PremioPage; PremioPage(); print('PREMIO OK')"
+**Troque por:**
 
+```python
+        body.addWidget(hline())
+```
 
-            import traceback; traceback.print_exc()
+## 5. Modo Manual: resumo no lugar da lista (`def _parametros_manual`)
+
+**Procure:**
+
+```python
+        self.editor = EditorAtivos()
+        self.editor.changed.connect(self._editor_mudou)
+        self.editor.bt_colar.clicked.connect(self._colou)
+        self.f_ativos = Field("Ativos e prêmio", self.editor, HINT_ATIVOS)
+        body.addWidget(self.f_ativos)
+```
+
+**Troque por:**
+
+```python
+        self._itens_ativos: list[tuple[str, str, date]] = []   # (ativo, PU digitado, data) do popup
+        self.resumo = ResumoAtivos()
+        self.resumo.editar.connect(self._abrir_ativos)
+        self.f_ativos = Field("Ativos e prêmio", self.resumo)
+        body.addWidget(self.f_ativos)
+```
+
+## 6. Modo Manual: tirar o quadro laranja (`def _parametros_manual`)
+
+**Procure** (fim do método) e deixe só o `body.addStretch(1)`:
+
+```python
+        self.box_valor_m = Caixa(lambda t: (
+            f'<span style="color:{t["accent_text"]}; font-weight:600;">Valor:</span> '
+            f'<span style="color:{t["ink_muted"]};">TRUNC(qtd total × PU, 2) por carteira + ativo, '
+            f'em {", ".join(P.BASES)}. Só grava ao clicar em <b>Gerar MTCAIXA</b>.</span>'), "accent")
+        body.addWidget(self.box_valor_m)
+        body.addStretch(1)
+```
+
+**Troque por:**
+
+```python
+        body.addStretch(1)
+```
+
+## 7. `def _restyle`
+
+**Procure:**
+
+```python
+        for w in (self.t_titulos, self.t_lanc, self.t_nao, self.t_sem, self.box_valor, self.cx_titulos,
+```
+
+**Troque por:**
+
+```python
+        for w in (self.t_titulos, self.t_lanc, self.t_nao, self.t_sem, self.cx_titulos,
+```
+
+**Procure** (2 linhas abaixo):
+
+```python
+                  self.t_m_ativos, self.t_m_cart, self.t_m_valor, self.t_m_sem, self.box_valor_m,
+                  self.cx_m_sem, self.fil_m, self.editor):
+```
+
+**Troque por:**
+
+```python
+                  self.t_m_ativos, self.t_m_cart, self.t_m_valor, self.t_m_sem,
+                  self.cx_m_sem, self.fil_m):
+```
+
+**Procure** (mais abaixo, no mesmo método):
+
+```python
+        self._status_aws()
+        self._status_vcraprf()
+        self._pintar_status_m()
+```
+
+**Troque por:**
+
+```python
+        self._status_aws()
+        self._status_vcraprf()
+        self._pintar_status_m()
+        self.resumo.set(self._itens_ativos)
+```
+
+## 8. Abrir o popup (troca `_editor_mudou` e `_colou`)
+
+**Procure** os dois métodos e **substitua os dois** pelo método novo `_abrir_ativos`:
+
+```python
+    def _editor_mudou(self):
+        self.f_ativos.set_hint(HINT_ATIVOS)
+        self._previa_desatualizada()
+
+    def _colou(self):
+        if not interpretar_colagem(W.QApplication.clipboard().text()):
+            self.toast("Nada para colar. Copie no Excel as colunas Ativo, PU e Data (opcional).", "warn")
+```
+
+**Troque por:**
+
+```python
+    def _abrir_ativos(self):
+        if self.is_busy():
+            self.toast("Espere a execução terminar para mudar os ativos.", "warn")
+            return
+        dlg = DialogoAtivos(self, self._itens_ativos)
+        if not dlg.exec_central():
+            return
+        self.f_ativos.set_hint("")
+        if dlg.itens != self._itens_ativos:
+            self._itens_ativos = dlg.itens
+            self.resumo.set(self._itens_ativos)
+            self._previa_desatualizada()
+```
+
+## 9. `def _ler_ativos`
+
+**Substitua o método inteiro.** Ele era assim:
+
+```python
+    def _ler_ativos(self):
+        """Lê e confere o editor. Devolve a lista de AtivoManual ou None (com o erro na tela)."""
+        from tasks.premio.manual import AtivoManual
+
+        erros, ativos, vistos = [], [], set()
+        for i, linha in enumerate(self.editor.linhas(), start=1):
+            ativo, pu_txt, data = linha.valores()
+            if not ativo and not pu_txt:
+                continue
+            if not ativo:
+                erros.append(f"Linha {i}: falta o código do ativo.")
+                continue
+            if not re.fullmatch(r"[A-Z0-9]+", ativo):
+                erros.append(f"Linha {i}: código do ativo inválido ({ativo}).")
+                continue
+            if ativo in vistos:
+                erros.append(f"{ativo} aparece mais de uma vez.")
+                continue
+            pu = _num(pu_txt)
+            if pu is None or pu <= 0:
+                erros.append(f"{ativo}: informe o PU do prêmio (maior que zero).")
+                continue
+            vistos.add(ativo)
+            ativos.append(AtivoManual(ativo, pu, data))
+        if not erros and not ativos:
+            erros.append("Informe pelo menos um ativo e o PU do prêmio.")
+        if erros:
+            extra = f"\n... e mais {len(erros) - 4}" if len(erros) > 4 else ""
+            self.f_ativos.set_hint("\n".join(erros[:4]) + extra, "error")
+            self.toast(erros[0], "error")
+            return None
+        self.f_ativos.set_hint(HINT_ATIVOS)
+        return ativos
+```
+
+**Troque por:**
+
+```python
+    def _ler_ativos(self):
+        """Ativos do popup como AtivoManual. Sem ativo (ou com erro): avisa, abre o popup e devolve None."""
+        from tasks.premio.manual import AtivoManual
+
+        ok, erros = validar_ativos(self._itens_ativos)
+        if not erros and not ok:
+            erros = ["Informe pelo menos um ativo e o PU do prêmio."]
+        if erros:
+            self.f_ativos.set_hint(erros[0], "error")
+            self.toast(erros[0], "error")
+            self._abrir_ativos()
+            return None
+        self.f_ativos.set_hint("")
+        return [AtivoManual(a, pu, d) for a, pu, d in ok]
+```
+
+---
+
+## Para conferir
+
+1. **Modo CETIP:** o quadro laranja "Valor" sumiu.
+2. **Modo Manual:** aparece "Nenhum ativo informado." e o botão **+ Informar ativos**. Clicando, abre o popup.
+3. No popup:
+   - preencha ou cole do Excel e clique em **Aplicar**: o resumo mostra os ativos e o botão vira **Editar ativos (N)**;
+   - coloque o mesmo ativo duas vezes e clique em **Aplicar**: o erro aparece em vermelho no popup, e ele não fecha.
+4. Calcule a prévia, abra o popup, mude um PU e aplique: o **Gerar MTCAIXA** fica travado até calcular de novo.
