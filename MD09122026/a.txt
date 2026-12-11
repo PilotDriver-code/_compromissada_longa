@@ -1,15 +1,1776 @@
-    def _menu(self, pos):
-        r = self.tb.rowAt(pos.y())
+# Prêmio manual (simulação): todas as mudanças
+
+Este guia leva o seu projeto da versão atual do Prêmio até a versão com:
+
+1. **MTCAIXA com nome único e pasta por base, nos dois modos:**
+   - CETIP: `Saida\<BASE>\MTCAIXA.txt`;
+   - Manual: `Saida\Manual\<BASE>\MTCAIXA.txt`.
+2. **Modo Manual (simulação) na tela Prêmio:** você informa o ativo, o PU do prêmio e a data de pagamento. A posição vem do Athena ou do arquivo VCRAPRF. Você vê a prévia e só então gera o MTCAIXA.
+
+> **Atalho:** se você não mexeu nesses arquivos desde a última versão do Prêmio, é mais rápido descompactar o `CENTRAL_premio_manual.zip` na raiz do projeto. O resultado é o mesmo deste guia.
+
+## Arquivos
+
+| # | Arquivo | O que fazer |
+|---|---|---|
+| 1 | `tasks/premio/parametros.py` | trocar o bloco do fim |
+| 2 | `tasks/premio/vcraprf.py` | **arquivo novo** |
+| 3 | `tasks/premio/manual.py` | **arquivo novo** |
+| 4 | `tasks/premio/saida.py` | trocar algumas funções e adicionar outras |
+| 5 | `tasks/premio/premio.py` | 3 linhas |
+| 6 | `app/pages/premio.py` | 15 trechos (a tela) |
+
+Faça na ordem. Cada passo diz **o que procurar** e **o que colocar no lugar**. Quando o passo diz "substitua o método inteiro", troque tudo, do `def` até a linha antes do próximo `def`.
+
+## Como fica a pasta Saida
+
+```
+setup\Premio\Saida\
+    LZ\MTCAIXA.txt                   <- CETIP
+    LZ\MTCAIXA_ESPECIAIS.txt         <- botão "Gerar MTCAIXA_ESPECIAIS"
+    XZ\MTCAIXA.txt
+    BN7\MTCAIXA.txt
+    Manual\LZ\MTCAIXA.txt            <- modo Manual
+    Manual\XZ\MTCAIXA.txt
+    Manual\BN7\MTCAIXA.txt
+    Manual\PREMIO_MANUAL_<data_hora>.csv
+    RADAR_PREMIO_<data_hora>.csv     (igual a antes)
+```
+
+---
+
+## 1. `tasks/premio/parametros.py`
+
+**Procure** este bloco, que vai até o fim do arquivo:
+
+```python
+# Nomes dos arquivos gerados (em setup/Premio/Saida)
+NOME_MTCAIXA = "MTCAIXA_{base}.txt"
+NOME_ESPECIAIS = "MTCAIXA_ESPECIAIS_{base}.txt"
+NOME_RADAR = "RADAR_PREMIO_{carimbo}.csv"
+NOME_SEM_OPERACAO = "POSICAO_SEM_OPERACAO_{carimbo}.csv"
+```
+
+**Substitua** por:
+
+```python
+# Nomes dos arquivos gerados (em setup/Premio/Saida)
+# O MTCAIXA fica dentro da pasta da base:  Saida\LZ\MTCAIXA.txt, Saida\XZ\MTCAIXA.txt ...
+NOME_MTCAIXA = "MTCAIXA.txt"
+NOME_ESPECIAIS = "MTCAIXA_ESPECIAIS.txt"
+NOME_RADAR = "RADAR_PREMIO_{carimbo}.csv"
+NOME_SEM_OPERACAO = "POSICAO_SEM_OPERACAO_{carimbo}.csv"
+
+# ---------------------------------------------------------------------------
+# Prêmio manual (simulação)
+# ---------------------------------------------------------------------------
+# Pasta do MTCAIXA do modo manual, dentro de Saida:  Saida\Manual\LZ\MTCAIXA.txt
+# Deixe "" para gravar na mesma pasta da CETIP (aí o manual SOBRESCREVE o MTCAIXA da CETIP).
+PASTA_MANUAL = "Manual"
+NOME_MANUAL_CSV = "PREMIO_MANUAL_{carimbo}.csv"
+
+# ---------------------------------------------------------------------------
+# Arquivo de posição do SAC (VCRAPRF), usado quando a posição vem do arquivo
+# ---------------------------------------------------------------------------
+# Pasta: None = setup\Arquivos Conciliacao\SAC (ao lado da pasta CETIP). Dentro dela, uma pasta por base.
+VCRAPRF_PASTA = None
+VCRAPRF_ARQUIVO = "VCRAPRF.txt"   # se não achar com este nome, pega o .txt mais novo que começa com VCRAPRF
+VCRAPRF_SEPARADOR = ";"
+VCRAPRF_ENCODING = "latin-1"
+VCRAPRF_DIAS_ANTIGO = 1           # arquivo com mais de 1 dia aparece em laranja na tela
+
+# >>> NOMES DAS COLUNAS DO VCRAPRF. Se o arquivo vier com outro nome, troque só aqui. <<<
+# (maiúsculas, acentos e espaços nas pontas não importam)
+VCRAPRF_COLUNAS = {
+    "carteira":   "CD_CLIENTE",       # carteira
+    "ativo":      "CD_CETIP_SELIC",   # código do ativo (o mesmo que você digita na tela)
+    "qtd":        "QTD_TOTAL",        # quantidade total
+    "tipo_ativo": "RFTP_CD",          # tipo do ativo, vai na descrição do MTCAIXA (opcional)
+}
+# Colunas que podem faltar sem dar erro
+VCRAPRF_OPCIONAIS = {"tipo_ativo"}
+```
+
+Os nomes das colunas do VCRAPRF ficam todos em `VCRAPRF_COLUNAS`. Troque só o texto da direita. Se uma coluna não existir, o console mostra a lista das colunas que o arquivo tem.
+
+---
+
+## 2. `tasks/premio/vcraprf.py` (arquivo novo)
+
+Crie o arquivo `tasks/premio/vcraprf.py` com:
+
+```python
+"""
+Leitura do arquivo de posição do SAC (VCRAPRF), uma pasta por base:
+
+    setup\\Arquivos Conciliacao\\SAC\\<BASE>\\VCRAPRF.txt
+
+Os nomes das colunas ficam em parametros.VCRAPRF_COLUNAS (troque lá se o arquivo mudar).
+Cada linha do arquivo é um trade; o prêmio manual soma a quantidade por carteira + ativo.
+
+As funções situacao() e localizar() não usam pandas: a tela chama para mostrar o status.
+"""
+
+import unicodedata
+from datetime import datetime
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
+
+from app.worker import Falha
+from core import configuracoes as cfg
+from . import parametros as P
+
+
+def pasta_sac() -> Path:
+    """Pasta com uma subpasta por base. Padrão: ao lado da pasta CETIP (Arquivos Conciliacao\\SAC)."""
+    if P.VCRAPRF_PASTA:
+        return Path(P.VCRAPRF_PASTA)
+    try:
+        return cfg.pasta("cetip").parent / "SAC"
+    except KeyError:
+        return cfg.pasta_raiz() / "Arquivos Conciliacao" / "SAC"
+
+
+def localizar(base: str) -> Path | None:
+    """VCRAPRF.txt da base. Sem esse nome exato, o .txt mais novo que começa com VCRAPRF."""
+    pasta = pasta_sac() / base
+    if not pasta.is_dir():
+        return None
+    alvo = P.VCRAPRF_ARQUIVO.lower()
+    prefixo = Path(P.VCRAPRF_ARQUIVO).stem.lower()
+    candidatos = []
+    for p in pasta.iterdir():
+        if not p.is_file():
+            continue
+        nome = p.name.lower()
+        if nome == alvo:
+            return p
+        if nome.startswith(prefixo) and nome.endswith(".txt"):
+            candidatos.append(p)
+    return max(candidatos, key=lambda p: p.stat().st_mtime) if candidatos else None
+
+
+def situacao(base: str) -> tuple[Path | None, datetime | None, str]:
+    """(caminho, data do arquivo, tom) para a tela. tom: ok, warn (antigo) ou error (não achou)."""
+    caminho = localizar(base)
+    if caminho is None:
+        return None, None, "error"
+    quando = datetime.fromtimestamp(caminho.stat().st_mtime)
+    antigo = (datetime.now() - quando).total_seconds() > P.VCRAPRF_DIAS_ANTIGO * 86400
+    return caminho, quando, "warn" if antigo else "ok"
+
+
+def _norm(txt) -> str:
+    txt = unicodedata.normalize("NFKD", str(txt)).encode("ascii", "ignore").decode()
+    return txt.strip().upper()
+
+
+def _quantidade(txt) -> Decimal | None:
+    """Aceita 1500, 1500.5, 1500,5 e 1.500,50. Vazio ou inválido: None."""
+    s = str(txt or "").strip()
+    if not s:
+        return None
+    if "," in s and "." in s:
+        s = s.replace(".", "").replace(",", ".")
+    elif "," in s:
+        s = s.replace(",", ".")
+    try:
+        q = Decimal(s)
+    except InvalidOperation:
+        return None
+    return q if q.is_finite() else None
+
+
+def ler_posicao(base: str, ativos: set[str]) -> tuple[list[dict], Path]:
+    """Trades da base nos ativos pedidos: [{base, carteira, ativo, tipo_ativo, qtd}], caminho lido.
+
+    Ignora quantidade zerada, negativa ou vazia.
+    """
+    import pandas as pd
+
+    caminho = localizar(base)
+    if caminho is None:
+        raise Falha(f"Não achei o {P.VCRAPRF_ARQUIVO} do {base} em {pasta_sac() / base}.")
+    try:
+        df = pd.read_csv(caminho, sep=P.VCRAPRF_SEPARADOR, dtype=str, encoding=P.VCRAPRF_ENCODING,
+                         keep_default_na=False, engine="python")
+    except PermissionError:
+        raise Falha(f"{caminho.name} do {base} está aberto em outro programa. Feche e tente de novo.") from None
+    except Exception as exc:  # noqa: BLE001
+        raise Falha(f"Não consegui ler o {caminho.name} do {base}: {exc}") from None
+
+    colunas = {_norm(c): c for c in df.columns}
+    usar = {}
+    faltando = []
+    for chave, nome in P.VCRAPRF_COLUNAS.items():
+        original = colunas.get(_norm(nome))
+        if original is None:
+            if chave not in P.VCRAPRF_OPCIONAIS:
+                faltando.append(nome)
+            continue
+        usar[chave] = original
+    if faltando:
+        achadas = ", ".join(str(c).strip() for c in df.columns[:25])
+        raise Falha(f"O {caminho.name} do {base} não tem a(s) coluna(s) {', '.join(faltando)}. "
+                    f"Colunas do arquivo: {achadas}. Ajuste VCRAPRF_COLUNAS em tasks/premio/parametros.py.")
+
+    trades = []
+    for reg in df.to_dict("records"):
+        ativo = str(reg[usar["ativo"]]).strip().upper()
+        if ativo not in ativos:
+            continue
+        qtd = _quantidade(reg[usar["qtd"]])
+        if qtd is None or qtd <= 0:
+            continue
+        trades.append({
+            "base": base,
+            "carteira": str(reg[usar["carteira"]]).strip(),
+            "ativo": ativo,
+            "tipo_ativo": str(reg[usar["tipo_ativo"]]).strip() if "tipo_ativo" in usar else "",
+            "qtd": qtd,
+        })
+    return trades, caminho
+```
+
+---
+
+## 3. `tasks/premio/manual.py` (arquivo novo)
+
+Crie o arquivo `tasks/premio/manual.py` com:
+
+```python
+"""
+Prêmio manual (simulação): rotina do botão "Calcular prévia" da tela Prêmio, modo Manual.
+
+O usuário informa os ativos, o PU do prêmio (por unidade) e a data de pagamento (pode ser futura).
+A quantidade vem da posição do SAC (Athena, por padrão, ou o arquivo VCRAPRF de cada base).
+
+    valor = TRUNC(quantidade total da carteira no ativo × PU do prêmio, 2)
+
+Uma linha por base + carteira + ativo, igual para LZ, XZ e BN7. Não há CETIP nem radar.
+Esta rotina NÃO grava o MTCAIXA: só monta a prévia. Quem grava é o botão "Gerar MTCAIXA"
+da tela (saida.gravar_manual), em Saida\\Manual\\<BASE>\\MTCAIXA.txt.
+
+params = {
+    "bases":     ["LZ", "XZ", "BN7"],
+    "ativos":    [AtivoManual(...), ...],
+    "fonte":     "athena" | "arquivo",
+    "resultado": {},          # a rotina coloca aqui o ResultadoManual (a tela lê no fim)
+}
+"""
+
+from collections import defaultdict
+from dataclasses import dataclass, field
+from datetime import date
+from decimal import Decimal
+
+from app.worker import Falha
+from . import parametros as P
+from .calculo import fmt_num, fmt_qtd, truncar
+
+
+@dataclass
+class AtivoManual:
+    ativo: str
+    pu: Decimal
+    data: date
+
+
+@dataclass
+class LinhaManual:
+    base: str
+    carteira: str
+    ativo: str
+    data: date
+    qtd: Decimal
+    trades: int
+    pu: Decimal
+    valor: Decimal
+    tipo_ativo: str = ""
+
+
+@dataclass
+class ResultadoManual:
+    bases: list
+    ativos: list                                          # [AtivoManual]
+    fonte: str                                            # "athena" ou "arquivo"
+    origem: str = ""                                      # janela do Athena ou arquivos lidos
+    linhas: list = field(default_factory=list)            # [LinhaManual]
+    sem_posicao: list = field(default_factory=list)       # [AtivoManual]
+    avisos: list = field(default_factory=list)
+
+    def linhas_da_base(self, base: str) -> list:
+        return [l for l in self.linhas if l.base == base]
+
+    def total(self, base: str | None = None) -> Decimal:
+        return sum((l.valor for l in self.linhas if base in (None, l.base)), Decimal(0))
+
+
+def calcular_linhas(trades: list[dict], ativos: list[AtivoManual], bases: list[str]) -> tuple[list, list]:
+    """Soma a quantidade por base + carteira + ativo e aplica o PU. Devolve (linhas, sem_posicao)."""
+    por_ativo = {a.ativo: a for a in ativos}
+    grupos: dict[tuple, list] = defaultdict(list)
+    for tr in trades:
+        if tr["base"] in bases and tr["ativo"] in por_ativo:
+            grupos[(tr["base"], tr["carteira"], tr["ativo"])].append(tr)
+
+    ordem = {b: i for i, b in enumerate(P.BASES)}
+    linhas = []
+    for (base, carteira, ativo), trs in grupos.items():
+        a = por_ativo[ativo]
+        qtd = sum((t["qtd"] for t in trs), Decimal(0))
+        tipo = next((t["tipo_ativo"] for t in trs if t["tipo_ativo"]), "")
+        linhas.append(LinhaManual(base=base, carteira=carteira, ativo=ativo, data=a.data, qtd=qtd,
+                                  trades=len(trs), pu=a.pu, valor=truncar(qtd * a.pu), tipo_ativo=tipo))
+    linhas.sort(key=lambda l: (ordem.get(l.base, 9), l.carteira, l.ativo))
+    com_posicao = {l.ativo for l in linhas}
+    sem = [a for a in ativos if a.ativo not in com_posicao]
+    return linhas, sem
+
+
+def _trades_athena(bases: list[str], ativos: list[str], ctx) -> tuple[list[dict], str]:
+    from .aws.posicao import buscar_posicao
+
+    df, janela = buscar_posicao(bases, ativos, ctx)
+    trades = []
+    alvo = set(ativos)
+    for reg in df.to_dict("records"):
+        ativo = str(reg["clearing"] or "").strip().upper()
+        base = str(reg["codigo_sistema"] or "").strip().upper()
+        if ativo not in alvo or base not in bases:
+            continue
+        try:
+            qtd = Decimal(str(reg["qtd_total"]).strip())
+        except Exception:  # noqa: BLE001 - quantidade vazia/estranha: ignora o trade
+            continue
+        if not qtd.is_finite() or qtd <= 0:
+            continue
+        trades.append({"base": base, "carteira": str(reg["sigla_carteira"]).strip(), "ativo": ativo,
+                       "tipo_ativo": str(reg["tipo_ativo"] or "").strip(), "qtd": qtd})
+    return trades, f"Athena, janela {janela}"
+
+
+def _trades_arquivo(bases: list[str], ativos: list[str], ctx) -> tuple[list[dict], str]:
+    from . import vcraprf
+
+    trades, lidos = [], []
+    for base in bases:
+        caminho, quando, tom = vcraprf.situacao(base)
+        if caminho is None:
+            raise Falha(f"Não achei o {P.VCRAPRF_ARQUIVO} do {base} em {vcraprf.pasta_sac() / base}.")
+        if tom == "warn":
+            ctx.log(f"{base}: {caminho.name} é de {quando:%d/%m %H:%M} (mais de "
+                    f"{P.VCRAPRF_DIAS_ANTIGO} dia). Confira se é a posição certa.", "warn")
+        trs, _ = vcraprf.ler_posicao(base, set(ativos))
+        ctx.log(f"{base}: {caminho.name} de {quando:%d/%m %H:%M}, {len(trs)} trade(s) nos ativos pedidos", "step")
+        trades += trs
+        lidos.append(f"{base} {quando:%d/%m %H:%M}")
+        ctx.check()
+    return trades, "VCRAPRF (" + ", ".join(lidos) + ")"
+
+
+def executar(params: dict, ctx) -> str:
+    bases = [b for b in P.BASES if b in params["bases"]]
+    ativos: list[AtivoManual] = list(params["ativos"])
+    fonte = params.get("fonte", "athena")
+    if not bases:
+        raise Falha("Marque pelo menos uma base.")
+    if not ativos:
+        raise Falha("Informe pelo menos um ativo com o PU do prêmio.")
+
+    # [1] Ativos ----------------------------------------------------------------------
+    ctx.section("[1] Ativos informados")
+    ctx.table("Prêmio manual", [(f"{a.ativo}  ·  pagamento {a.data:%d/%m/%Y}", f"PU {fmt_num(a.pu, 8)}")
+                                for a in ativos])
+    ctx.progress(10)
+
+    # [2] Posição ---------------------------------------------------------------------
+    codigos = [a.ativo for a in ativos]
+    if fonte == "arquivo":
+        ctx.section("[2] Posição (arquivo VCRAPRF)")
+        trades, origem = _trades_arquivo(bases, codigos, ctx)
+    else:
+        ctx.section("[2] Posição (Athena)")
+        trades, origem = _trades_athena(bases, codigos, ctx)
+    ctx.check()
+    ctx.log(f"{len(trades)} trade(s) com quantidade nos ativos informados", "ok" if trades else "warn")
+    ctx.progress(70)
+
+    # [3] Prévia ----------------------------------------------------------------------
+    ctx.section("[3] Prévia do MTCAIXA")
+    linhas, sem = calcular_linhas(trades, ativos, bases)
+    res = ResultadoManual(bases=bases, ativos=ativos, fonte=fonte, origem=origem, linhas=linhas, sem_posicao=sem)
+    params["resultado"]["res"] = res
+
+    tabela = []
+    for base in bases:
+        ls = res.linhas_da_base(base)
+        cart = len({l.carteira for l in ls})
+        tabela.append((f"{base}  ·  {len(ls)} linha(s), {cart} carteira(s)", f"R$ {fmt_num(res.total(base))}"))
+    ctx.table("Prévia por base (nada gravado)", tabela)
+    if sem:
+        ctx.log(f"{len(sem)} ativo(s) sem posição nas bases {', '.join(bases)}: "
+                + ", ".join(a.ativo for a in sem), "warn")
+    for l in linhas:
+        if l.qtd != l.qtd.to_integral_value():
+            ctx.log(f"{l.base} {l.carteira} {l.ativo}: quantidade fracionada ({fmt_qtd(l.qtd)})", "warn")
+    ctx.progress(100)
+
+    if not linhas:
+        raise Falha("Nenhum dos ativos tem posição nas bases marcadas. Nada a lançar.")
+    return (f"Prévia: {len(linhas)} lançamento(s), R$ {fmt_num(res.total())}. "
+            f"Nada foi gravado: confira e clique em Gerar MTCAIXA.")
+```
+
+---
+
+## 4. `tasks/premio/saida.py`
+
+### 4.1 Texto do topo do arquivo
+**Substitua** o texto entre aspas triplas do começo do arquivo (até a linha `Formato de data, separador decimal...`) por:
+
+```python
+"""
+Arquivos gerados pelo Lançamento de prêmio (pasta setup/Premio/Saida).
+
+    <BASE>/MTCAIXA.txt               lançamentos válidos da base (uma pasta por base)
+    <BASE>/MTCAIXA_ESPECIAIS.txt     posições sem operação, com o valor teórico (botão na aba)
+    Manual/<BASE>/MTCAIXA.txt        prêmio manual (simulação)
+    RADAR_PREMIO_<data_hora>.csv     radar completo (CETIP x posição)
+    POSICAO_SEM_OPERACAO_<...>.csv   posições sem operação, uma linha por trade
+    PREMIO_MANUAL_<data_hora>.csv    prévia do prêmio manual
+
+>>> O LAYOUT DO MTCAIXA ESTÁ NA FUNÇÃO linha_mtcaixa(). <<<
+Formato de data, separador decimal e encoding ficam em parametros.py.
+"""
+```
+
+### 4.2 Duas funções novas
+**Logo depois** da função `def pasta_saida()` (antes de `def carimbo()`), **adicione**:
+
+```python
+def pasta_base(base: str, manual: bool = False) -> Path:
+    """Saida\\<BASE> (CETIP) ou Saida\\Manual\\<BASE> (prêmio manual). Cria se não existir."""
+    pasta = pasta_saida()
+    if manual and P.PASTA_MANUAL:
+        pasta = pasta / P.PASTA_MANUAL
+    pasta = pasta / base
+    pasta.mkdir(parents=True, exist_ok=True)
+    return pasta
+
+
+def nome_curto(caminho: Path) -> str:
+    """Caminho a partir da pasta Saida (ex.: LZ\\MTCAIXA.txt), para mensagens."""
+    try:
+        return str(Path(caminho).relative_to(pasta_saida()))
+    except ValueError:
+        return Path(caminho).name
+```
+
+### 4.3 Descrição do MTCAIXA (dentro de `def linha_mtcaixa`)
+**Procure:**
+```python
+    descricao = f"{P.DESC_EVENTO} {tipo_ativo} {titulo}".strip()   # sem o código da operação
+```
+**Troque por** (assim não fica espaço duplo quando o tipo vem vazio):
+```python
+    descricao = " ".join(x for x in (P.DESC_EVENTO, tipo_ativo, titulo) if x)   # sem o código da operação
+```
+
+### 4.4 `def _gravar_txt`
+**Substitua o método inteiro** por:
+
+```python
+def _gravar_txt(caminho: Path, linhas: list[list[str]]) -> None:
+    temporario = caminho.with_name(caminho.stem + "_gerando" + caminho.suffix)
+    try:
+        with open(temporario, "w", encoding=P.ENCODING_MTCAIXA, errors="replace", newline="\r\n") as fh:
+            for campos in linhas:
+                fh.write("\t".join(campos) + "\n")
+        temporario.replace(caminho)
+    except PermissionError:
+        temporario.unlink(missing_ok=True)
+        raise Falha(f"Não foi possível gravar {nome_curto(caminho)}. Se ele estiver aberto, feche e tente de novo.") from None
+```
+
+### 4.5 `def apagar_anteriores`
+**Substitua o método inteiro** por:
+
+```python
+def apagar_anteriores(pasta: Path, bases: list[str]) -> list[Path]:
+    """Apaga MTCAIXA e MTCAIXA_ESPECIAIS anteriores das bases (evita usar arquivo velho).
+
+    O parâmetro pasta ficou só por compatibilidade: os arquivos ficam em Saida\\<BASE>.
+    """
+    apagados = []
+    for base in bases:
+        for nome in (P.NOME_MTCAIXA, P.NOME_ESPECIAIS):
+            p = pasta_base(base) / nome
+            if p.exists():
+                try:
+                    p.unlink()
+                except PermissionError:
+                    raise Falha(f"{nome_curto(p)} está aberto. Feche o arquivo e rode de novo.") from None
+                apagados.append(p)
+    return apagados
+```
+
+### 4.6 `def gravar_mtcaixa`
+**Substitua o método inteiro** por:
+
+```python
+def gravar_mtcaixa(base: str, linhas_radar: list, pasta: Path | None = None) -> Path | None:
+    """<BASE>\\MTCAIXA.txt com as linhas que lançam, ordenado por carteira e título."""
+    validas = sorted((r for r in linhas_radar if r.base == base and r.lanca),
+                     key=lambda r: (r.carteira, r.titulo))
+    if not validas:
+        return None
+    caminho = pasta_base(base) / P.NOME_MTCAIXA
+    _gravar_txt(caminho, [linha_mtcaixa(i, r.carteira, r.tipo_ativo, r.titulo, r.operacao,
+                                        r.valor_lancado, r.data_liq)
+                          for i, r in enumerate(validas, start=1)])
+    return caminho
+```
+
+### 4.7 `def gravar_especiais`
+**Substitua o método inteiro** por:
+
+```python
+def gravar_especiais(sem_operacao: list, pasta: Path | None = None) -> list[Path]:
+    """<BASE>\\MTCAIXA_ESPECIAIS.txt: todas as posições sem operação com teórico, um arquivo por base."""
+    gerados = []
+    por_base: dict[str, list] = {}
+    for s in sem_operacao:
+        if s.teorico is not None and s.teorico > 0:
+            por_base.setdefault(s.base, []).append(s)
+    for base, itens in por_base.items():
+        itens.sort(key=lambda s: (s.carteira, s.titulo))
+        caminho = pasta_base(base) / P.NOME_ESPECIAIS
+        _gravar_txt(caminho, [linha_mtcaixa(i, s.carteira, s.tipo_ativo, s.titulo, s.operacao,
+                                            s.teorico, s.data_liq)
+                              for i, s in enumerate(itens, start=1)])
+        gerados.append(caminho)
+    return gerados
+```
+
+### 4.8 `def _gravar_csv`
+**Substitua o método inteiro** por:
+
+```python
+def _gravar_csv(caminho: Path, cabecalho: list[str], linhas: list[list]) -> Path:
+    try:
+        with open(caminho, "w", encoding="cp1252", errors="replace", newline="") as fh:
+            w = csv.writer(fh, delimiter=";")
+            w.writerow(cabecalho)
+            w.writerows(linhas)
+    except PermissionError:
+        raise Falha(f"Não foi possível gravar {nome_curto(caminho)}. Se ele estiver aberto, feche e tente de novo.") from None
+    return caminho
+```
+
+### 4.9 Funções do prêmio manual
+**No fim do arquivo** (depois de `def gravar_sem_operacao`), **adicione**:
+
+```python
+# ---------------------------------------------------------------------------
+# Prêmio manual (simulação)
+# ---------------------------------------------------------------------------
+def linhas_manual(res, base: str) -> list[list[str]]:
+    """Campos de cada linha do MTCAIXA manual da base (a prévia da tela usa esta mesma função)."""
+    return [linha_mtcaixa(i, l.carteira, l.tipo_ativo, l.ativo, "", l.valor, l.data)
+            for i, l in enumerate(res.linhas_da_base(base), start=1)]
+
+
+def gravar_manual(res) -> dict:
+    """Manual\\<BASE>\\MTCAIXA.txt de cada base marcada.
+
+    Base marcada sem nenhuma linha: apaga o MTCAIXA manual anterior dela (não fica arquivo velho).
+    Devolve {"gravados": {base: Path}, "apagados": [Path]}.
+    """
+    gravados, apagados = {}, []
+    for base in res.bases:
+        caminho = pasta_base(base, manual=True) / P.NOME_MTCAIXA
+        linhas = linhas_manual(res, base)
+        if linhas:
+            _gravar_txt(caminho, linhas)
+            gravados[base] = caminho
+        elif caminho.exists():
+            try:
+                caminho.unlink()
+            except PermissionError:
+                raise Falha(f"{nome_curto(caminho)} está aberto. Feche o arquivo e tente de novo.") from None
+            apagados.append(caminho)
+    return {"gravados": gravados, "apagados": apagados}
+
+
+def gravar_manual_csv(res) -> Path:
+    """Prévia completa: uma linha por carteira + ativo, e os ativos sem posição no fim."""
+    cab = ["base", "carteira", "ativo", "tipo_ativo", "pagamento", "qtd_total", "trades",
+           "pu_premio", "valor", "obs"]
+    linhas = []
+    for l in res.linhas:
+        linhas.append([l.base, l.carteira, l.ativo, l.tipo_ativo, l.data.strftime("%d/%m/%Y"),
+                       fmt_qtd(l.qtd), l.trades, fmt_num(l.pu, 8), fmt_num(l.valor), ""])
+    for a in res.sem_posicao:
+        linhas.append(["", "", a.ativo, "", a.data.strftime("%d/%m/%Y"), "", 0, fmt_num(a.pu, 8), "",
+                       "sem posição nas bases " + ", ".join(res.bases)])
+    pasta = pasta_saida() / P.PASTA_MANUAL if P.PASTA_MANUAL else pasta_saida()
+    pasta.mkdir(parents=True, exist_ok=True)
+    return _gravar_csv(pasta / P.NOME_MANUAL_CSV.format(carimbo=carimbo()), cab, linhas)
+```
+
+---
+
+## 5. `tasks/premio/premio.py`
+
+Aqui só muda o que aparece no console: o caminho passa a mostrar a pasta da base.
+
+**5.1 Procure:**
+```python
+from .saida import apagar_anteriores, gravar_mtcaixa, gravar_radar, pasta_saida
+```
+**Troque por:**
+```python
+from .saida import apagar_anteriores, gravar_mtcaixa, gravar_radar, nome_curto, pasta_saida
+```
+
+**5.2 Procure:**
+```python
+        ctx.log(f"Apagado o arquivo anterior: {p.name}", "step")
+```
+**Troque por:**
+```python
+        ctx.log(f"Apagado o arquivo anterior: {nome_curto(p)}", "step")
+```
+
+**5.3 Procure:**
+```python
+        situacao.append((f"{base}  ·  {n_lanc} lançamento(s)", "COM DIVERGÊNCIA" if alertas else "OK"))
+```
+**Troque por:**
+```python
+        situacao.append((f"{base}  ·  {n_lanc} lançamento(s)  ·  {nome_curto(caminho)}",
+                         "COM DIVERGÊNCIA" if alertas else "OK"))
+```
+
+---
+
+## 6. `app/pages/premio.py` (a tela)
+
+### 6.1 Imports
+**Procure:**
+```python
+from datetime import datetime
+```
+**Troque por:**
+```python
+import re
+from datetime import date, datetime
+```
+
+### 6.2 Textos e medidas da tela
+**Logo depois** do `HINT_ARQUIVOS = (...)` (as 2 linhas dele), **adicione**:
+
+```python
+HINT_ATIVOS = "PU do prêmio por unidade. A data de pagamento pode ser futura."
+HINT_FONTE = {
+    0: "Última posição de cada carteira nos últimos {dias} dias úteis. Soma a quantidade de todos os trades.",
+    1: "Arquivo de cada base em {pasta}\\<BASE>. Mais de {antigo} dia: aparece em laranja.",
+}
+ALTURA_LINHA_ATIVO = 30
+LARGURA_DATA = 96
+MAX_LINHAS_VISIVEIS = 5
+```
+
+### 6.3 Ícone do calendário
+**Logo depois** da linha `icons._PATHS.setdefault("award", ...)`, **adicione**:
+
+```python
+icons._PATHS.setdefault("calendar", '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/>')
+
+
+def _svg(nome: str, cor: str, reserva: str = "chevron-down") -> str:
+    """Ícone em arquivo para usar no stylesheet. Se não conseguir montar, usa o de reserva."""
+    try:
+        return theme._svg_asset(nome, cor)
+    except Exception:  # noqa: BLE001
+        return theme._svg_asset(reserva, cor)
+```
+
+### 6.4 Peças novas: editor de ativos
+**Procure** o cabeçalho da seção da tela:
+```python
+# ---------------------------------------------------------------------------
+# Tela
+# ---------------------------------------------------------------------------
+class PremioPage(BasePage):
+```
+**Logo antes** dele (depois do fim da `class SeletorArquivo`), **adicione**:
+
+```python
+def _num(txt) -> Decimal | None:
+    """Número digitado ou colado: 0,5 | 0.5 | 1.234,56. Inválido ou vazio: None."""
+    s = str(txt or "").strip().replace(" ", "")
+    if not s:
+        return None
+    if "," in s and "." in s:
+        s = s.replace(".", "").replace(",", ".")
+    elif "," in s:
+        s = s.replace(",", ".")
+    try:
+        v = Decimal(s)
+    except Exception:  # noqa: BLE001
+        return None
+    return v if v.is_finite() else None
+
+
+def _data(txt) -> date | None:
+    for fmt in ("%d/%m/%Y", "%d/%m/%y", "%Y-%m-%d", "%d-%m-%Y", "%d.%m.%Y"):
+        try:
+            return datetime.strptime(str(txt).strip()[:10], fmt).date()
+        except ValueError:
+            continue
+    return None
+
+
+def interpretar_colagem(texto: str) -> list[tuple[str, str, date | None]]:
+    """Linhas copiadas do Excel: ativo | PU | data (a data é opcional). Cabeçalho é ignorado."""
+    saida = []
+    for bruto in (texto or "").splitlines():
+        if not bruto.strip():
+            continue
+        partes = [x.strip() for x in re.split(r"\t|;", bruto)]
+        ativo = partes[0].upper()
+        pu_txt = partes[1] if len(partes) > 1 else ""
+        pu = _num(pu_txt)
+        if not re.fullmatch(r"[A-Z0-9]+", ativo) or (pu_txt and pu is None):
+            continue                      # cabeçalho ou linha que não é de ativo
+        pu_fmt = "" if pu is None else format(pu, "f").replace(".", ",")
+        saida.append((ativo, pu_fmt, _data(partes[2]) if len(partes) > 2 else None))
+    return saida
+
+
+def _ajustar_stack(stack: W.QStackedWidget):
+    """O QStackedWidget fica com a altura da página visível (e não da maior)."""
+    for i in range(stack.count()):
+        pol = W.QSizePolicy.Policy.Preferred if i == stack.currentIndex() else W.QSizePolicy.Policy.Ignored
+        stack.widget(i).setSizePolicy(W.QSizePolicy.Policy.Preferred, pol)
+    stack.adjustSize()
+
+
+class LinhaAtivo(W.QWidget):
+    """Uma linha do editor: ativo | PU do prêmio | data de pagamento | ✕."""
+
+    mudou = Signal()
+    remover = Signal(object)
+
+    def __init__(self, ativo: str = "", pu: str = "", data: date | None = None):
+        super().__init__()
+        lay = W.QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(4)
+        self.ed_ativo = W.QLineEdit(ativo)
+        self.ed_ativo.setPlaceholderText("Ativo")
+        self.ed_ativo.setValidator(QtGui.QRegularExpressionValidator(
+            QtCore.QRegularExpression(r"[A-Za-z0-9]{0,20}"), self.ed_ativo))
+        fonte = self.ed_ativo.font()
+        fonte.setCapitalization(QtGui.QFont.Capitalization.AllUppercase)
+        fonte.setBold(True)
+        self.ed_ativo.setFont(fonte)
+        self.ed_pu = W.QLineEdit(pu)
+        self.ed_pu.setPlaceholderText("0,00000000")
+        self.ed_pu.setAlignment(AL_R)
+        self.ed_pu.setValidator(QtGui.QRegularExpressionValidator(
+            QtCore.QRegularExpression(r"[0-9.,]{0,24}"), self.ed_pu))
+        self.ed_data = W.QDateEdit()
+        self.ed_data.setCalendarPopup(True)
+        self.ed_data.setDisplayFormat("dd/MM/yyyy")
+        self.ed_data.setFixedWidth(LARGURA_DATA)
+        d = data or date.today()
+        self.ed_data.setDate(QtCore.QDate(d.year, d.month, d.day))
+        cal = self.ed_data.calendarWidget()
+        cal.setGridVisible(False)
+        cal.setVerticalHeaderFormat(W.QCalendarWidget.VerticalHeaderFormat.NoVerticalHeader)
+        self.bt = W.QToolButton()
+        self.bt.setText("✕")
+        self.bt.setToolTip("Tirar este ativo")
+        self.bt.setFixedSize(18, 22)
+        self.bt.setCursor(Qt.CursorShape.PointingHandCursor)
+        for ed in (self.ed_ativo, self.ed_pu, self.ed_data):
+            ed.setFixedHeight(ALTURA_LINHA_ATIVO)
+        lay.addWidget(self.ed_ativo, 6)
+        lay.addWidget(self.ed_pu, 5)
+        lay.addWidget(self.ed_data)
+        lay.addWidget(self.bt)
+        for ed in (self.ed_ativo, self.ed_pu):     # texto comprido: mostra o começo quando sai do campo
+            ed.editingFinished.connect(lambda e=ed: e.setCursorPosition(0))
+            ed.setCursorPosition(0)
+        self.ed_ativo.textChanged.connect(self.mudou)
+        self.ed_pu.textChanged.connect(self.mudou)
+        self.ed_data.dateChanged.connect(self.mudou)
+        self.bt.clicked.connect(lambda: self.remover.emit(self))
+        self.restyle()
+
+    def valores(self) -> tuple[str, str, date]:
+        q = self.ed_data.date()
+        return self.ed_ativo.text().strip().upper(), self.ed_pu.text().strip(), date(q.year(), q.month(), q.day())
+
+    def vazia(self) -> bool:
+        return not self.ed_ativo.text().strip() and not self.ed_pu.text().strip()
+
+    def restyle(self):
         t = theme.current()
-        menu = W.QMenu(self)
-        # cores do tema (sem isso o Windows desenha o menu escuro com texto escuro)
-        menu.setWindowFlags(menu.windowFlags() | Qt.WindowType.FramelessWindowHint | Qt.WindowType.NoDropShadowWindowHint)
-        menu.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-        menu.setStyleSheet(f"""
-            QMenu {{ background:{t['surface']}; border:1px solid {t['border_strong']}; border-radius:10px;
-                     padding:5px; font-size:12px; }}
-            QMenu::item {{ color:{t['ink']}; background:transparent; padding:7px 16px 7px 12px; border-radius:6px; }}
-            QMenu::item:selected {{ background:{t['accent_soft']}; color:{t['accent_text']}; }}
-            QMenu::item:disabled {{ color:{t['ink_faint']}; }}
-            QMenu::separator {{ height:1px; background:{t['border']}; margin:4px 8px; }}
-        """)
+        campo = (f"background:{t['field']}; border:1px solid {t['border']}; border-radius:6px;"
+                 f"padding:0 6px; color:{t['ink']}; font-size:12px;")
+        self.ed_ativo.setStyleSheet(f"QLineEdit {{ {campo} }} QLineEdit:focus {{ border-color:{t['accent']}; }}")
+        self.ed_pu.setStyleSheet(f"QLineEdit {{ {campo} }} QLineEdit:focus {{ border-color:{t['accent']}; }}")
+        self.ed_data.setStyleSheet(f"""
+            QDateEdit {{ {campo} padding:0 2px 0 6px; }}
+            QDateEdit:focus {{ border-color:{t['accent']}; }}
+            QDateEdit::drop-down {{ border:none; width:18px; }}
+            QDateEdit::down-arrow {{ image: url("{_svg('calendar', t['ink_muted'])}");
+                                     width:12px; height:12px; }}""")
+        self.ed_data.calendarWidget().setStyleSheet(f"""
+            QCalendarWidget QWidget {{ background:{t['surface']}; color:{t['ink']}; }}
+            QCalendarWidget #qt_calendar_navigationbar {{ background:{t['field']}; }}
+            QCalendarWidget QToolButton {{ color:{t['ink']}; background:transparent; font-weight:600; padding:4px; }}
+            QCalendarWidget QAbstractItemView {{ selection-background-color:{t['accent']}; selection-color:white;
+                                                 outline:0; }}
+            QCalendarWidget QAbstractItemView:disabled {{ color:{t['ink_faint']}; }}""")
+        self.bt.setStyleSheet(f"QToolButton {{ border:none; border-radius:9px; color:{t['ink_faint']};"
+                              f"background:transparent; font-size:12px; }}"
+                              f"QToolButton:hover {{ background:{t['danger_soft']}; color:{t['danger']}; }}")
+
+
+class EditorAtivos(W.QWidget):
+    """Lista editável de ativos do prêmio manual, com "+ Adicionar ativo" e "Colar do Excel"."""
+
+    changed = Signal()
+
+    def __init__(self):
+        super().__init__()
+        lay = W.QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(6)
+
+        cab = W.QHBoxLayout()
+        cab.setContentsMargins(0, 0, 0, 0)
+        cab.setSpacing(4)
+        self._cabs = [label("Ativo", "Hint"), label("PU do prêmio", "Hint"), label("Pagamento", "Hint")]
+        self._cabs[1].setAlignment(AL_R)
+        self._cabs[2].setFixedWidth(LARGURA_DATA)
+        cab.addWidget(self._cabs[0], 6)
+        cab.addWidget(self._cabs[1], 5)
+        cab.addWidget(self._cabs[2])
+        cab.addSpacing(22)
+        lay.addLayout(cab)
+
+        self.area = W.QScrollArea()
+        self.area.setWidgetResizable(True)
+        self.area.setFrameShape(W.QFrame.Shape.NoFrame)
+        self.area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        corpo = W.QWidget()
+        corpo.setObjectName("EditorCorpo")
+        self.lista = W.QVBoxLayout(corpo)
+        self.lista.setContentsMargins(0, 0, 0, 0)
+        self.lista.setSpacing(6)
+        self.lista.addStretch(1)
+        self.area.setWidget(corpo)
+        lay.addWidget(self.area)
+
+        self.rodape = W.QFrame()
+        self.rodape.setObjectName("EditorRodape")
+        rod = W.QHBoxLayout(self.rodape)
+        rod.setContentsMargins(10, 5, 10, 5)
+        self.bt_add = W.QPushButton("+ Adicionar ativo")
+        self.bt_colar = W.QPushButton("Colar do Excel")
+        self.bt_colar.setToolTip("Copie no Excel as colunas Ativo, PU e Data (a data é opcional) e clique aqui.")
+        for b in (self.bt_add, self.bt_colar):
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            b.setFlat(True)
+        self.bt_add.clicked.connect(lambda: self.adicionar())
+        self.bt_colar.clicked.connect(self.colar)
+        rod.addWidget(self.bt_add)
+        rod.addStretch(1)
+        rod.addWidget(self.bt_colar)
+        lay.addWidget(self.rodape)
+
+        self._linhas: list[LinhaAtivo] = []
+        self.adicionar(focar=False)
+        self.restyle()
+
+    def linhas(self) -> list[LinhaAtivo]:
+        return list(self._linhas)
+
+    def adicionar(self, ativo: str = "", pu: str = "", data: date | None = None, focar: bool = True) -> LinhaAtivo:
+        if data is None and self._linhas:            # nova linha repete a data da última
+            data = self._linhas[-1].valores()[2]
+        linha = LinhaAtivo(ativo, pu, data)
+        linha.mudou.connect(self.changed)
+        linha.remover.connect(self._remover)
+        self.lista.insertWidget(self.lista.count() - 1, linha)
+        self._linhas.append(linha)
+        self._ajustar_altura()
+        if focar:
+            linha.ed_ativo.setFocus()
+            QtCore.QTimer.singleShot(0, lambda: self.area.ensureWidgetVisible(linha))
+        self.changed.emit()
+        return linha
+
+    def _remover(self, linha: LinhaAtivo):
+        if len(self._linhas) == 1:                   # a última linha só é limpa
+            linha.ed_ativo.clear()
+            linha.ed_pu.clear()
+            return
+        self._linhas.remove(linha)
+        self.lista.removeWidget(linha)
+        linha.deleteLater()
+        self._ajustar_altura()
+        self.changed.emit()
+
+    def colar(self) -> int:
+        itens = interpretar_colagem(W.QApplication.clipboard().text())
+        if not itens:
+            return 0
+        if len(self._linhas) == 1 and self._linhas[0].vazia():
+            self._remover_tudo()
+        for ativo, pu, data in itens:
+            self.adicionar(ativo, pu, data, focar=False)
+        return len(itens)
+
+    def _remover_tudo(self):
+        for linha in self._linhas:
+            self.lista.removeWidget(linha)
+            linha.deleteLater()
+        self._linhas = []
+
+    def _ajustar_altura(self):
+        n = min(max(len(self._linhas), 1), MAX_LINHAS_VISIVEIS)
+        self.area.setFixedHeight(n * ALTURA_LINHA_ATIVO + (n - 1) * 6 + 2)
+
+    def restyle(self):
+        t = theme.current()
+        self.area.setStyleSheet("QScrollArea { background: transparent; } #EditorCorpo { background: transparent; }")
+        self.rodape.setStyleSheet(f"#EditorRodape {{ background:{t['surface']}; border:1px solid {t['border']};"
+                                  f"border-radius:6px; }}")
+        self.bt_add.setStyleSheet(f"QPushButton {{ border:none; background:transparent; color:{t['accent_text']};"
+                                  f"font-weight:600; font-size:12px; padding:2px 0; }}"
+                                  f"QPushButton:hover {{ text-decoration: underline; }}")
+        self.bt_colar.setStyleSheet(f"QPushButton {{ border:none; background:transparent; color:{t['ink_muted']};"
+                                    f"font-size:12px; padding:2px 0; text-decoration: underline; }}"
+                                    f"QPushButton:hover {{ color:{t['accent_text']}; }}")
+        for linha in self._linhas:
+            linha.restyle()
+```
+
+### 6.5 `def __init__` da `PremioPage`
+**Substitua o método inteiro** por:
+
+```python
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        from tasks.premio import parametros as P
+
+        self.P = P
+        self._res = None
+        self._tarefa = ""
+        self._avisos: dict[str, tuple[str, str]] = {}   # base -> (texto, tom) do aviso dos arquivos
+        self._modo = 0                 # 0 = CETIP, 1 = Manual (simulação)
+        self._res_manual = None
+        self._previa_ok = False        # a prévia manual ainda vale (nada mudou depois do cálculo)
+        self._estado_m = ("", "info")  # texto e tom da linha de status da prévia manual
+        root = W.QHBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(16)
+        root.addWidget(self._painel_parametros())
+        self.stack_modo = W.QStackedWidget()
+        pag_cetip = W.QWidget()
+        pag_cetip.setLayout(self._painel_resultado())
+        self.stack_modo.addWidget(pag_cetip)
+        self.stack_modo.addWidget(self._painel_manual())
+        root.addWidget(self.stack_modo, 1)
+        self._limpar_resultado()
+        self._limpar_manual()
+
+        # Enquanto a tela está aberta, confere a pasta CETIP a cada 4 s (versão nova, arquivo que sumiu)
+        self._relogio = QtCore.QTimer(self)
+        self._relogio.setInterval(INTERVALO_VIGIA_MS)
+        self._relogio.timeout.connect(self._vigiar_arquivos)
+```
+
+### 6.6 `def _painel_parametros`
+**Substitua o método inteiro** por todo o bloco abaixo. Ele tem o painel com a chave CETIP | Manual e mais 5 métodos novos: `_box_athena`, `_parametros_cetip`, `_parametros_manual`, `_hint_fonte` e `_fonte`.
+
+```python
+    def _painel_parametros(self) -> W.QWidget:
+        P = self.P
+        p = Panel("Parâmetros", spacing=14)
+        p.setFixedWidth(360)
+
+        self.modo = Segmented(["CETIP", "Manual (simulação)"])
+        self.modo.setToolTip("CETIP: arquivos de operações do dia.  Manual: você informa o ativo e o PU do prêmio.")
+        self.modo.changed.connect(self._trocar_modo)
+        p.body.addWidget(self.modo)
+
+        self.bases = ChipGroup(P.BASES)
+        for c in self.bases._chips:
+            c.setChecked(True)
+        if self.bases._all:
+            self.bases._all.setChecked(True)
+        self.f_bases = Field("Bases", self.bases)
+        self.bases.changed.connect(lambda _: self.f_bases.set_hint(""))
+        self.bases.changed.connect(lambda _: self._previa_desatualizada())
+        p.body.addWidget(self.f_bases)
+
+        self.stack_param = W.QStackedWidget()
+        self.stack_param.addWidget(self._parametros_cetip())
+        self.stack_param.addWidget(self._parametros_manual())
+        _ajustar_stack(self.stack_param)
+        p.body.addWidget(self.stack_param, 1)
+
+        self._run_button = PrimaryButton("Gerar MTCAIXA", "play")
+        self._run_button.setToolTip("Ctrl+Enter")
+        self._run_button.clicked.connect(self.run)
+        p.body.addWidget(self._run_button)
+        return p
+
+    def _box_athena(self, nome: str):
+        """Quadro "Athena  ✓ AWS atualizada ..." (usado nos dois modos)."""
+        box = W.QFrame()
+        box.setObjectName(nome)
+        bl = W.QHBoxLayout(box)
+        bl.setContentsMargins(10, 8, 10, 8)
+        bl.setSpacing(8)
+        ic, lb, lb_aws = W.QLabel(), W.QLabel(), W.QLabel()
+        lb.setTextFormat(Qt.TextFormat.RichText)
+        bl.addWidget(ic)
+        bl.addWidget(lb, 1)
+        bl.addWidget(lb_aws)
+        return box, ic, lb, lb_aws
+
+    # Parâmetros do modo CETIP ------------------------------------------------------
+    def _parametros_cetip(self) -> W.QWidget:
+        P = self.P
+        w = W.QWidget()
+        body = W.QVBoxLayout(w)
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(14)
+
+        caixa = W.QWidget()
+        cl = W.QVBoxLayout(caixa)
+        cl.setContentsMargins(0, 0, 0, 0)
+        cl.setSpacing(6)
+        self.seletores = {}
+        for base in P.ARQUIVOS_OPERACOES:
+            s = SeletorArquivo(base, lambda: cfg.pasta("cetip"))
+            self.seletores[base] = s
+            cl.addWidget(s)
+        for base, s in self.seletores.items():
+            s.combo.activated.connect(lambda _, b=base: self._limpar_aviso(b))   # o usuário escolheu
+        self.f_arquivos = Field("Arquivos de operações CETIP", caixa, HINT_ARQUIVOS)
+        body.addWidget(self.f_arquivos)
+
+        # Posição: sempre Athena
+        self.box_pos, self.ic_pos, self.lb_pos, self.lb_aws = self._box_athena("PremioPos")
+        body.addWidget(Field("Posição (SAC)", self.box_pos,
+                               f"Última posição de cada carteira ({self.P.DIAS_POSICAO} dias úteis), por trade. "
+                               "A conferência soma por conta + título, como a CETIP."))
+
+        teo = ", ".join(sorted(P.BASES_TEORICO))
+        self.box_valor = Caixa(lambda t: (
+            f'<span style="color:{t["accent_text"]}; font-weight:600;">Valor:</span> '
+            f'<span style="color:{t["ink_muted"]};">LZ e XZ lançam o valor da CETIP e conferem com o '
+            f'teórico (quantidade da posição × PU do prêmio, truncado em 2 casas). '
+            f'{teo} lança sempre o teórico.</span>'), "accent")
+        body.addWidget(self.box_valor)
+
+        body.addWidget(hline())
+        self.sw_bloquear = SwitchRow("Bloquear se houver divergência",
+                                     "Trava só o MTCAIXA da base que tiver alerta.")
+        self.sw_radar = SwitchRow("Gravar radar em CSV")
+        self.sw_radar.setChecked(True)
+        body.addWidget(self.sw_bloquear)
+        body.addWidget(self.sw_radar)
+        body.addStretch(1)
+        return w
+
+    # Parâmetros do modo Manual -----------------------------------------------------
+    def _parametros_manual(self) -> W.QWidget:
+        P = self.P
+        w = W.QWidget()
+        body = W.QVBoxLayout(w)
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(14)
+
+        self.editor = EditorAtivos()
+        self.editor.changed.connect(self._editor_mudou)
+        self.editor.bt_colar.clicked.connect(self._colou)
+        self.f_ativos = Field("Ativos e prêmio", self.editor, HINT_ATIVOS)
+        body.addWidget(self.f_ativos)
+
+        fonte = W.QWidget()
+        fl = W.QVBoxLayout(fonte)
+        fl.setContentsMargins(0, 0, 0, 0)
+        fl.setSpacing(8)
+        self.seg_fonte = Segmented(["Athena", "Arquivo VCRAPRF"])
+        self.seg_fonte.changed.connect(self._trocar_fonte)
+        fl.addWidget(self.seg_fonte)
+        self.box_pos_m, self.ic_pos_m, self.lb_pos_m, self.lb_aws_m = self._box_athena("PremioPosM")
+        self.box_arq = W.QFrame()
+        self.box_arq.setObjectName("PremioArq")
+        al = W.QVBoxLayout(self.box_arq)
+        al.setContentsMargins(10, 8, 10, 8)
+        al.setSpacing(6)
+        self.tags_vcra, self.lb_vcra = {}, {}
+        for base in P.BASES:
+            linha = W.QHBoxLayout()
+            linha.setSpacing(8)
+            tag = W.QLabel(base)
+            tag.setFixedWidth(34)
+            tag.setAlignment(AL_C)
+            lb = W.QLabel("—")
+            self.tags_vcra[base], self.lb_vcra[base] = tag, lb
+            linha.addWidget(tag)
+            linha.addWidget(lb, 1)
+            al.addLayout(linha)
+        self.stack_fonte = W.QStackedWidget()
+        self.stack_fonte.addWidget(self.box_pos_m)
+        self.stack_fonte.addWidget(self.box_arq)
+        _ajustar_stack(self.stack_fonte)
+        fl.addWidget(self.stack_fonte)
+        self.f_fonte = Field("Posição (SAC)", fonte, self._hint_fonte(0))
+        body.addWidget(self.f_fonte)
+
+        pasta = f"Saida\\{P.PASTA_MANUAL}\\&lt;BASE&gt;" if P.PASTA_MANUAL else "Saida\\&lt;BASE&gt;"
+        self.box_valor_m = Caixa(lambda t: (
+            f'<span style="color:{t["accent_text"]}; font-weight:600;">Valor:</span> '
+            f'<span style="color:{t["ink_muted"]};">TRUNC(quantidade total × PU do prêmio, 2), uma linha por '
+            f'carteira + ativo. Vale para {", ".join(P.BASES)}. Nada é gravado até clicar em '
+            f'<b>Gerar MTCAIXA</b> na prévia ({pasta}\\{P.NOME_MTCAIXA}).</span>'), "accent")
+        body.addWidget(self.box_valor_m)
+        body.addStretch(1)
+        return w
+
+    def _hint_fonte(self, i: int) -> str:
+        from tasks.premio import vcraprf
+
+        return HINT_FONTE[i].format(dias=self.P.DIAS_POSICAO, pasta=vcraprf.pasta_sac(),
+                                    antigo=self.P.VCRAPRF_DIAS_ANTIGO)
+
+    def _fonte(self) -> int:
+        return max(0, self.seg_fonte._group.checkedId())
+```
+
+### 6.7 `def _painel_resultado`
+**Procure** (no começo do método):
+```python
+        col = W.QVBoxLayout()
+        col.setSpacing(12)
+```
+**Troque por:**
+```python
+        col = W.QVBoxLayout()
+        col.setContentsMargins(0, 0, 0, 0)
+        col.setSpacing(12)
+```
+
+### 6.8 Lado direito do modo Manual
+**Logo depois** do fim do método `def _aba_sem_operacao` (depois da linha `return self.v_sem`), **adicione**:
+
+```python
+    # ------------------------------------------------------- resultado (manual)
+    def _painel_manual(self) -> W.QWidget:
+        pag = W.QWidget()
+        col = W.QVBoxLayout(pag)
+        col.setContentsMargins(0, 0, 0, 0)
+        col.setSpacing(12)
+
+        tiles = W.QHBoxLayout()
+        tiles.setSpacing(12)
+        self.t_m_ativos = StatTile("Ativos", "accent")
+        self.t_m_cart = StatTile("Carteiras", "info")
+        self.t_m_valor = StatTile("Valor total", "ok")
+        self.t_m_sem = StatTile("Sem posição", "error")
+        for tl in (self.t_m_ativos, self.t_m_cart, self.t_m_valor, self.t_m_sem):
+            tiles.addWidget(tl, 1)
+        col.addLayout(tiles)
+
+        card = Panel(None, margins=16, spacing=12)
+        topo = W.QHBoxLayout()
+        topo.setSpacing(8)
+        self.abas_m = Segmented(["Prévia", "Sem posição", "Execução"])
+        self.abas_m.setFixedWidth(420)
+        topo.addWidget(self.abas_m)
+        topo.addStretch(1)
+        bt_pasta = IconButton("folder", "Abrir a pasta do MTCAIXA manual", obj="FieldButton", size=16)
+        bt_pasta.clicked.connect(self._abrir_pasta_manual)
+        topo.addWidget(bt_pasta)
+        card.body.addLayout(topo)
+
+        self.stack_m = W.QStackedWidget()
+        self.stack_m.addWidget(self._aba_previa())
+        self.stack_m.addWidget(self._aba_sem_posicao())
+        self.abas_m.changed.connect(self.stack_m.setCurrentIndex)
+        card.body.addWidget(self.stack_m, 1)
+        col.addWidget(card, 1)
+        return pag
+
+    def _ir_para_m(self, aba: int):
+        self.abas_m._group.button(aba).setChecked(True)
+        self.stack_m.setCurrentIndex(aba)
+
+    # Aba: prévia ----------------------------------------------------------------
+    def _aba_previa(self) -> W.QWidget:
+        w = W.QWidget()
+        lay = W.QVBoxLayout(w)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(8)
+        self.fil_m = Filtros([["Todas"] + self.P.BASES], [True])
+        self.fil_m.changed.connect(self._filtrar_m)
+        self.seg_vis = Segmented(["Tabela", "Linhas do MTCAIXA"])
+        self.seg_vis.setFixedWidth(250)
+        self.fil_m.extras.addWidget(self.seg_vis)
+        lay.addWidget(self.fil_m)
+
+        self.stack_vis = W.QStackedWidget()
+        cols = ["Base", "Carteira", "Ativo", "Pagamento", "Qtd total", "Trades", "PU do prêmio", "Valor"]
+        self.tb_m = nova_tabela(cols)
+        larguras(self.tb_m, [46, 110, 120, 90, 100, 60, 120, 0], 7)
+        self.stack_vis.addWidget(self.tb_m)
+        self.txt_m = W.QPlainTextEdit()
+        self.txt_m.setReadOnly(True)
+        self.txt_m.setLineWrapMode(W.QPlainTextEdit.LineWrapMode.NoWrap)
+        self.stack_vis.addWidget(self.txt_m)
+        self.seg_vis.changed.connect(self.stack_vis.setCurrentIndex)
+        self.seg_vis.changed.connect(lambda _: self._rodape_m())
+        lay.addWidget(self.stack_vis, 1)
+        self.lb_vis = label("", "Hint")
+        self.lb_vis.setTextFormat(Qt.TextFormat.RichText)
+        lay.addWidget(self.lb_vis)
+
+        rod = W.QHBoxLayout()
+        rod.setSpacing(8)
+        self.lb_m_status = W.QLabel()
+        self.lb_m_status.setWordWrap(True)
+        self.lb_m_status.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        rod.addWidget(self.lb_m_status, 1)
+        self.bt_m_csv = GhostButton("Exportar CSV", "external")
+        self.bt_m_csv.clicked.connect(self._exportar_manual_csv)
+        self.bt_m_gerar = W.QPushButton("▶  Gerar MTCAIXA")   # botão laranja cheio (estilo em _restyle)
+        self.bt_m_gerar.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.bt_m_gerar.setObjectName("PremioAccentM")
+        self.bt_m_gerar.clicked.connect(self._gerar_manual)
+        rod.addWidget(self.bt_m_csv)
+        rod.addWidget(self.bt_m_gerar)
+        lay.addLayout(rod)
+        self.v_m_previa = Vazio(w, "Informe os ativos e o PU do prêmio e clique em Calcular prévia.")
+        return self.v_m_previa
+
+    # Aba: sem posição -----------------------------------------------------------
+    def _aba_sem_posicao(self) -> W.QWidget:
+        w = W.QWidget()
+        lay = W.QVBoxLayout(w)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(10)
+        self.cx_m_sem = Caixa(lambda t: (
+            f'<b style="color:{t["ink"]};">Ativos informados que não têm posição em nenhuma base marcada.</b><br>'
+            f'<span style="color:{t["ink_muted"]};">Não entram no MTCAIXA. Confira o código do ativo, as bases '
+            f'marcadas e a fonte da posição (Athena ou arquivo VCRAPRF).</span>'))
+        lay.addWidget(self.cx_m_sem)
+        self.tb_m_sem = nova_tabela(["Ativo", "PU do prêmio", "Pagamento", "Situação"])
+        larguras(self.tb_m_sem, [130, 130, 100, 0], 3)
+        lay.addWidget(self.tb_m_sem, 1)
+        self.v_m_sem = Vazio(w, "Calcule a prévia para ver os ativos sem posição.")
+        return self.v_m_sem
+```
+
+### 6.9 `def on_shown`
+**Substitua o método inteiro** por:
+
+```python
+    def on_shown(self):
+        super().on_shown()
+        self._vigiar_arquivos()
+        self._relogio.start()
+        self._status_aws()
+        self._status_vcraprf()
+```
+
+### 6.10 `def _vigiar_arquivos`
+**Substitua o método inteiro** por:
+
+```python
+    def _vigiar_arquivos(self):
+        if self.is_busy():
+            return
+        for base, s in self.seletores.items():
+            r = s.recarregar()
+            if r["sumiu"]:
+                self._avisos[base] = (f"{base}: a versão marcada saiu da pasta ({r['sumiu']}). "
+                                      f"Confira a escolha.", "error")
+            elif r["novas"]:
+                p, quando = r["novas"][-1]
+                self._avisos[base] = (f"{base}: nova versão às {quando:%H:%M}, não selecionada.", "warn")
+        self._mostrar_avisos()
+        if self._modo == 1 and self._fonte() == 1:
+            self._status_vcraprf()
+```
+
+### 6.11 `def _status_aws`
+**Substitua o método inteiro** pelo bloco abaixo (ele vira 3 métodos: `_status_aws`, `_pintar_athena` e `_status_vcraprf`):
+
+```python
+    def _status_aws(self):
+        self._pintar_athena(self.ic_pos, self.lb_pos, self.lb_aws)
+        self._pintar_athena(self.ic_pos_m, self.lb_pos_m, self.lb_aws_m)
+
+    def _pintar_athena(self, ic, lb, lb_aws):
+        t = theme.current()
+        ic.setPixmap(icons.pixmap("cloud", t["ink_muted"], 16))
+        lb.setText(f'<span style="color:{t["ink"]}; font-weight:600;">Athena</span>')
+        quando = aws.ultima_atualizacao()
+        if quando is None:
+            txt, cor = "✕ sem credenciais", t["danger"]
+        elif (datetime.now() - quando).total_seconds() > config.AWS_VALIDADE_HORAS * 3600:
+            txt, cor = f"! AWS atualizada {aws.tempo_relativo(quando)}", t["warn"]
+        else:
+            txt, cor = f"✓ AWS atualizada {aws.tempo_relativo(quando)}", t["success"]
+        lb_aws.setText(txt)
+        lb_aws.setStyleSheet(f"color:{cor}; font-size:11px; font-weight:600;")
+        lb_aws.setToolTip(str(cfg.arquivo_aws()))
+
+    def _status_vcraprf(self):
+        """Situação do VCRAPRF de cada base (nome, data e hora; laranja se antigo, vermelho se não achou)."""
+        from tasks.premio import vcraprf
+
+        t = theme.current()
+        forte, _ = _cores(t)
+        for base, lb in self.lb_vcra.items():
+            try:
+                caminho, quando, tom = vcraprf.situacao(base)
+            except OSError:
+                caminho, quando, tom = None, None, "error"
+            if caminho is None:
+                txt = "✕  não encontrado"
+                lb.setToolTip(str(vcraprf.pasta_sac() / base))
+            else:
+                txt = f"{'✓' if tom == 'ok' else '!'}  {caminho.name}  ·  {quando:%d/%m %H:%M}"
+                if tom == "warn":
+                    txt += "  ·  antigo"
+                lb.setToolTip(str(caminho))
+            lb.setText(txt)
+            lb.setStyleSheet(f"color:{forte[tom] if tom != 'ok' else t['ink']}; font-size:12px;"
+                             + ("font-weight:600;" if tom != "ok" else ""))
+```
+
+### 6.12 `def _restyle`
+**Substitua o método inteiro** por:
+
+```python
+    def _restyle(self):
+        t = theme.current()
+        self.box_pos.setStyleSheet(f"#PremioPos {{ background:{t['field']}; border:1px solid {t['border']};"
+                                   f"border-radius:8px; }}")
+        self.det.setStyleSheet(f"#PremioDetalhe {{ background:{t['field']}; border:1px solid {t['border']};"
+                               f"border-radius:8px; }}")
+        for box, nome in ((self.box_pos_m, "PremioPosM"), (self.box_arq, "PremioArq")):
+            box.setStyleSheet(f"#{nome} {{ background:{t['field']}; border:1px solid {t['border']};"
+                              f"border-radius:8px; }}")
+        for tag in self.tags_vcra.values():
+            tag.setStyleSheet(f"background:{t['surface']}; border:1px solid {t['border']}; border-radius:6px;"
+                              f"padding:3px 0; font-weight:600; color:{t['ink_muted']}; font-size:11px;")
+        self.bt_m_gerar.setStyleSheet(
+            f"#PremioAccentM {{ background:{t['accent']}; color:white; border:1px solid {t['accent']};"
+            f"border-radius:8px; padding:7px 16px; font-weight:600; }}"
+            f"#PremioAccentM:hover {{ background:{t['accent_text']}; border-color:{t['accent_text']}; }}"
+            f"#PremioAccentM:disabled {{ background:{t['field']}; color:{t['ink_faint']}; border-color:{t['border']}; }}")
+        self.txt_m.setStyleSheet(f"QPlainTextEdit {{ background:{t['field']}; border:1px solid {t['border']};"
+                                 f"border-radius:8px; color:{t['ink']}; padding:8px;"
+                                 f"font-family: Consolas, 'Cascadia Mono', monospace; font-size:12px; }}")
+        self.bt_especiais.setStyleSheet(
+            f"#PremioAccent {{ background:{t['accent_soft']}; color:{t['accent_text']}; border:1px solid {t['accent']};"
+            f"border-radius:8px; padding:7px 14px; font-weight:600; }}"
+            f"#PremioAccent:disabled {{ background:{t['field']}; color:{t['ink_faint']}; border-color:{t['border']}; }}")
+        for w in (self.t_titulos, self.t_lanc, self.t_nao, self.t_sem, self.box_valor, self.cx_titulos,
+                  self.cx_sem, self.fil_titulos, self.fil_radar, self.fil_sem, *self.seletores.values(),
+                  self.t_m_ativos, self.t_m_cart, self.t_m_valor, self.t_m_sem, self.box_valor_m,
+                  self.cx_m_sem, self.fil_m, self.editor):
+            w.restyle()
+        for tb in (self.tb_titulos, self.tb_radar, self.tb_sem, self.tb_m, self.tb_m_sem):
+            estilo_tabela(tb)
+        self._status_aws()
+        self._status_vcraprf()
+        self._pintar_status_m()
+        if self._res is not None:
+            self._mostrar(self._res, manter_aba=True)
+        if self._res_manual is not None:
+            self._mostrar_manual(self._res_manual, novo=False)
+```
+
+### 6.13 `def run`
+**Procure** (começo do método):
+```python
+    def run(self):
+        if self.is_busy() or not self.ensure_ready():
+            return
+```
+**Troque por:**
+
+```python
+    def run(self):
+        if self._modo == 1:
+            self._run_manual()
+            return
+        if self.is_busy() or not self.ensure_ready():
+            return
+```
+
+### 6.14 `def _on_done`
+**Substitua o método inteiro** por:
+
+```python
+    def _on_done(self, status: str, message: str):
+        super()._on_done(status, message)
+        self._texto_botao()
+        tarefa, self._tarefa = self._tarefa, ""
+        if tarefa == "mtcaixa":
+            res = getattr(self, "_holder", {}).get("res")
+            if res is not None and status != "cancelled":
+                self._mostrar(res)
+        elif tarefa == "manual":
+            res = getattr(self, "_holder_m", {}).get("res")
+            if res is not None and status != "cancelled":
+                self._mostrar_manual(res)
+```
+
+### 6.15 Métodos do modo Manual
+**Logo depois** do fim do método `def _gerar_especiais` (ainda dentro da classe e antes de `def json_files`, que fica fora da classe), **adicione**:
+
+```python
+    # ============================================================ modo manual
+    def _texto_botao(self):
+        self._run_button.setText("Calcular prévia" if self._modo == 1 else "Gerar MTCAIXA")
+
+    def _trocar_modo(self, i: int):
+        if i == self._modo:
+            return
+        if self.is_busy():
+            self.modo._group.button(self._modo).setChecked(True)
+            self.toast("Espere a execução terminar para trocar de modo.", "warn")
+            return
+        self._modo = i
+        self.stack_param.setCurrentIndex(i)
+        _ajustar_stack(self.stack_param)
+        self.stack_modo.setCurrentIndex(i)
+        self._texto_botao()
+        if i == 1:
+            self._colocar_console(self.stack_m, 2, self.abas_m)
+            self._status_aws()
+            self._status_vcraprf()
+        else:
+            self._colocar_console(self.stack, 3, self.abas)
+
+    def _colocar_console(self, destino: W.QStackedWidget, indice: int, abas):
+        """O console é um só: vai para a aba Execução do modo que está na tela."""
+        atual = self.console.parentWidget()
+        if atual is not destino:
+            if isinstance(atual, W.QStackedWidget):
+                atual.removeWidget(self.console)
+            destino.insertWidget(indice, self.console)
+        aba = abas._group.checkedId()
+        destino.setCurrentIndex(aba if 0 <= aba < destino.count() else 0)
+
+    def _trocar_fonte(self, i: int):
+        self.stack_fonte.setCurrentIndex(i)
+        _ajustar_stack(self.stack_fonte)
+        self.f_fonte.set_hint(self._hint_fonte(i))
+        if i == 1:
+            self._status_vcraprf()
+        self._previa_desatualizada()
+
+    def _editor_mudou(self):
+        self.f_ativos.set_hint(HINT_ATIVOS)
+        self._previa_desatualizada()
+
+    def _colou(self):
+        if not interpretar_colagem(W.QApplication.clipboard().text()):
+            self.toast("Nada para colar. Copie no Excel as colunas Ativo, PU e Data (opcional).", "warn")
+
+    def _previa_desatualizada(self):
+        if self._res_manual is None or not self._previa_ok:
+            return
+        self._previa_ok = False
+        self._estado_m = ("Os ativos, as bases ou a fonte mudaram depois da prévia. "
+                          "Calcule de novo para gerar o MTCAIXA.", "warn")
+        self._pintar_status_m()
+        self.bt_m_gerar.setEnabled(False)
+        self.bt_m_csv.setEnabled(False)
+
+    def _pintar_status_m(self):
+        t = theme.current()
+        texto, tom = self._estado_m
+        cor = {"ok": t["success"], "warn": t["warn"], "error": t["danger"]}.get(tom, t["ink_muted"])
+        self.lb_m_status.setText(texto)
+        self.lb_m_status.setStyleSheet(f"color:{cor}; font-size:12px;" + ("font-weight:600;" if tom != "info" else ""))
+
+    def _ler_ativos(self):
+        """Lê e confere o editor. Devolve a lista de AtivoManual ou None (com o erro na tela)."""
+        from tasks.premio.manual import AtivoManual
+
+        erros, ativos, vistos = [], [], set()
+        for i, linha in enumerate(self.editor.linhas(), start=1):
+            ativo, pu_txt, data = linha.valores()
+            if not ativo and not pu_txt:
+                continue
+            if not ativo:
+                erros.append(f"Linha {i}: falta o código do ativo.")
+                continue
+            if not re.fullmatch(r"[A-Z0-9]+", ativo):
+                erros.append(f"Linha {i}: código do ativo inválido ({ativo}).")
+                continue
+            if ativo in vistos:
+                erros.append(f"{ativo} aparece mais de uma vez.")
+                continue
+            pu = _num(pu_txt)
+            if pu is None or pu <= 0:
+                erros.append(f"{ativo}: informe o PU do prêmio (maior que zero).")
+                continue
+            vistos.add(ativo)
+            ativos.append(AtivoManual(ativo, pu, data))
+        if not erros and not ativos:
+            erros.append("Informe pelo menos um ativo e o PU do prêmio.")
+        if erros:
+            extra = f"\n... e mais {len(erros) - 4}" if len(erros) > 4 else ""
+            self.f_ativos.set_hint("\n".join(erros[:4]) + extra, "error")
+            self.toast(erros[0], "error")
+            return None
+        self.f_ativos.set_hint(HINT_ATIVOS)
+        return ativos
+
+    def _run_manual(self):
+        if self.is_busy() or not self.ensure_ready():
+            return
+        bases = self.bases.selected()
+        if not bases:
+            self.f_bases.set_hint("Marque pelo menos uma base.", "error")
+            self.toast("Marque pelo menos uma base.", "error")
+            return
+        ativos = self._ler_ativos()
+        if ativos is None:
+            return
+        fonte = "arquivo" if self._fonte() == 1 else "athena"
+        if fonte == "arquivo":
+            from tasks.premio import vcraprf
+
+            faltando = [b for b in bases if vcraprf.localizar(b) is None]
+            self._status_vcraprf()
+            if faltando:
+                self.f_fonte.set_hint(f"Sem {self.P.VCRAPRF_ARQUIVO} para: {', '.join(faltando)}. "
+                                      f"Coloque em {vcraprf.pasta_sac()}\\<BASE>.", "error")
+                self.toast(f"Arquivo VCRAPRF não encontrado: {', '.join(faltando)}.", "error")
+                return
+        self.f_fonte.set_hint(self._hint_fonte(self._fonte()))
+
+        from tasks.premio.manual import executar as executar_manual
+
+        self._holder_m = {}
+        params = {"bases": bases, "ativos": ativos, "fonte": fonte, "resultado": self._holder_m}
+        self._tarefa = "manual"
+        self._ir_para_m(2)
+        self.start_task(executar_manual, params, f"Prêmio manual (simulação): {', '.join(bases)}")
+
+    # Exibir --------------------------------------------------------------------
+    def _limpar_manual(self):
+        self._res_manual = None
+        self._previa_ok = False
+        for v in (self.v_m_previa, self.v_m_sem):
+            v.set_vazio(True)
+        for tl in (self.t_m_ativos, self.t_m_cart, self.t_m_valor, self.t_m_sem):
+            tl.set("—", "")
+        for i, n in enumerate(["Prévia", "Sem posição", "Execução"]):
+            self.abas_m._group.button(i).setText(n)
+        self.bt_m_csv.setEnabled(False)
+        self.bt_m_gerar.setEnabled(False)
+        self._estado_m = ("", "info")
+
+    def _mostrar_manual(self, res, novo: bool = True):
+        self._res_manual = res
+        if novo:
+            self._previa_ok = True
+            self._estado_m = (f"Nada foi gravado ainda. Posição: {res.origem}.", "info")
+        com = len({l.ativo for l in res.linhas})
+        cart = {(l.base, l.carteira) for l in res.linhas}
+        self.t_m_ativos.set(len(res.ativos), f"{com} com posição")
+        self.t_m_cart.set(len(cart), "  ·  ".join(f"{b} {sum(1 for x in cart if x[0] == b)}" for b in res.bases))
+        self.t_m_valor.set(_brl(res.total()), f"soma dos MTCAIXA  ·  {len(res.linhas)} lançamento(s)")
+        nomes = ", ".join(a.ativo for a in res.sem_posicao[:3]) + (" ..." if len(res.sem_posicao) > 3 else "")
+        self.t_m_sem.set(len(res.sem_posicao), nomes or "nenhum")
+        for i, n in enumerate([f"Prévia  {len(res.linhas)}", f"Sem posição  {len(res.sem_posicao)}", "Execução"]):
+            self.abas_m._group.button(i).setText(n)
+
+        self._preencher_m(res)
+        self._preencher_m_sem(res)
+        for v in (self.v_m_previa, self.v_m_sem):
+            v.set_vazio(False)
+        bases_com = [b for b in res.bases if res.linhas_da_base(b)]
+        self.bt_m_gerar.setText(f"▶  Gerar MTCAIXA ({', '.join(bases_com)})" if bases_com else "▶  Gerar MTCAIXA")
+        self.bt_m_gerar.setEnabled(self._previa_ok and bool(res.linhas))
+        self.bt_m_csv.setEnabled(self._previa_ok and bool(res.linhas or res.sem_posicao))
+        self._pintar_status_m()
+        if novo:
+            self._ir_para_m(0 if res.linhas else 1)
+
+    def _preencher_m(self, res):
+        from tasks.premio.calculo import fmt_num, fmt_qtd
+
+        t = theme.current()
+        tb = self.tb_m
+        tb.setRowCount(len(res.linhas))
+        for r, l in enumerate(res.linhas):
+            linha = [
+                item(l.base, AL_C, t["ink_muted"], negrito=True),
+                item(l.carteira),
+                item(l.ativo, negrito=True),
+                item(l.data.strftime("%d/%m/%Y"), AL_C),
+                item(fmt_qtd(l.qtd), AL_R),
+                item(l.trades, AL_C, t["ink_muted"]),
+                item(fmt_num(l.pu, 8), AL_R),
+                item(fmt_num(l.valor), AL_R, negrito=True),
+            ]
+            for c, it in enumerate(linha):
+                tb.setItem(r, c, it)
+            tb.item(r, 0).setData(Qt.ItemDataRole.UserRole, l.base)
+        self.fil_m.contar(0, {"Todas": len(res.linhas), **{b: len(res.linhas_da_base(b)) for b in self.P.BASES}})
+        self._filtrar_m()
+
+    def _filtrar_m(self):
+        res = self._res_manual
+        if res is None:
+            return
+        base = self.fil_m.escolha(0)
+        base = None if base in (None, "Todas") else base
+        for r in range(len(res.linhas)):
+            self.tb_m.setRowHidden(r, base is not None and self.tb_m.item(r, 0).data(Qt.ItemDataRole.UserRole) != base)
+        self._preencher_m_linhas(base)
+        self._rodape_m()
+
+    def _rodape_m(self):
+        """Linha embaixo da prévia: total por base (tabela) ou legenda das linhas do MTCAIXA."""
+        res = self._res_manual
+        if res is None:
+            self.lb_vis.setText("")
+            return
+        t = theme.current()
+        muted = t["ink_muted"]
+        if self.seg_vis._group.checkedId() == 1:
+            self.lb_vis.setText(f'<span style="color:{muted};">Exatamente o que vai para cada arquivo. '
+                                f'O | marca o TAB entre as colunas.</span>')
+            return
+        from tasks.premio.calculo import fmt_num
+
+        partes = [f'<b style="color:{t["ink"]};">{b}</b> R$ {fmt_num(res.total(b))}'
+                  for b in res.bases if res.linhas_da_base(b)]
+        self.lb_vis.setText(f'<span style="color:{muted};">Total por base: {"&nbsp;&nbsp; ".join(partes) or "—"}'
+                            f'&nbsp;&nbsp; · &nbsp;valor = TRUNC(qtd × PU, 2)</span>')
+
+    def _preencher_m_linhas(self, base: str | None):
+        """Texto da visão "Linhas do MTCAIXA": o conteúdo de cada arquivo, com | no lugar do TAB."""
+        from tasks.premio.calculo import fmt_num
+        from tasks.premio.saida import linhas_manual
+
+        res = self._res_manual
+        P = self.P
+        blocos = []
+        for b in res.bases:
+            if base not in (None, b):
+                continue
+            linhas = linhas_manual(res, b)
+            pasta = f"{P.PASTA_MANUAL}\\{b}" if P.PASTA_MANUAL else b
+            if not linhas:
+                blocos.append(f"── {pasta}\\{P.NOME_MTCAIXA}   (sem lançamentos: não será gravado)")
+                continue
+            blocos.append(f"── {pasta}\\{P.NOME_MTCAIXA}   ·   {len(linhas)} linha(s)   ·   R$ {fmt_num(res.total(b))}")
+            blocos += [" | ".join(campos) for campos in linhas]
+            blocos.append("")
+        self.txt_m.setPlainText("\n".join(blocos).rstrip())
+
+    def _preencher_m_sem(self, res):
+        from tasks.premio.calculo import fmt_num
+
+        t = theme.current()
+        forte, _ = _cores(t)
+        tb = self.tb_m_sem
+        tb.setRowCount(len(res.sem_posicao))
+        for r, a in enumerate(res.sem_posicao):
+            linha = [item(a.ativo), item(fmt_num(a.pu, 8), AL_R), item(a.data.strftime("%d/%m/%Y"), AL_C),
+                     item(f"sem posição em {', '.join(res.bases)}", None, forte["error"])]
+            for c, it in enumerate(linha):
+                tb.setItem(r, c, it)
+        self.v_m_sem.set_vazio(False)
+
+    # Botões --------------------------------------------------------------------
+    def _gerar_manual(self):
+        from app.worker import Falha
+        from tasks.premio.saida import gravar_manual, nome_curto
+
+        if not self._res_manual or not self._previa_ok:
+            return
+        try:
+            r = gravar_manual(self._res_manual)
+        except Falha as exc:
+            self.toast(str(exc), "error")
+            return
+        gravados = list(r["gravados"].values())
+        if not gravados:
+            self.toast("Nenhuma linha para gravar.", "warn")
+            return
+        nomes = ", ".join(nome_curto(p) for p in gravados)
+        self._estado_m = (f"✓ Gravado às {datetime.now():%H:%M}: {nomes}", "ok")
+        self._pintar_status_m()
+        self.console.log(json_files(gravados, "MTCAIXA manual"), "files")
+        msg = f"{len(gravados)} MTCAIXA manual gravado(s): {nomes}"
+        if r["apagados"]:
+            msg += f". Apagado o anterior sem lançamento: {', '.join(nome_curto(p) for p in r['apagados'])}"
+        self.toast(msg + ".", "ok")
+
+    def _exportar_manual_csv(self):
+        from app.worker import Falha
+        from tasks.premio.saida import gravar_manual_csv
+
+        if not self._res_manual:
+            return
+        try:
+            caminho = gravar_manual_csv(self._res_manual)
+        except Falha as exc:
+            self.toast(str(exc), "error")
+            return
+        self.console.log(json_files([caminho], "Prêmio manual exportado"), "files")
+        self.toast(f"{caminho.name} gravado.", "ok")
+
+    def _abrir_pasta_manual(self):
+        from tasks.premio.saida import pasta_saida
+
+        pasta = pasta_saida() / self.P.PASTA_MANUAL if self.P.PASTA_MANUAL else pasta_saida()
+        pasta.mkdir(parents=True, exist_ok=True)
+        open_path(pasta)
+```
+
+---
+
+## 7. Depois de trocar
+
+1. Abra a Central. Se der erro na tela Prêmio, o traceback mostra o arquivo e a linha. É quase sempre um trecho colado no lugar errado ou com a indentação diferente.
+2. **CETIP:** gere normalmente e confira se o arquivo saiu em `Saida\LZ\MTCAIXA.txt` (e XZ, BN7).
+3. **Manual com Athena:** escolha um ativo com posição conhecida, calcule a prévia, confira e gere. O arquivo sai em `Saida\Manual\<BASE>\MTCAIXA.txt`.
+4. **Manual com VCRAPRF:** se der erro de coluna, ajuste `VCRAPRF_COLUNAS` no `parametros.py` com os nomes que o erro listar.
+5. Os arquivos antigos `MTCAIXA_LZ.txt`, `MTCAIXA_XZ.txt`... soltos em `Saida` não são mais usados. Pode apagar.
+
+### Regras do modo Manual
+- `valor = TRUNC(quantidade total × PU do prêmio, 2)`, uma linha por base + carteira + ativo. A regra é a mesma para LZ, XZ e BN7.
+- **Calcular prévia** não grava nada. Quem grava é o botão **Gerar MTCAIXA**.
+- Se você mudar o ativo, o PU, a data, a base ou a fonte depois da prévia, o **Gerar** fica travado até você calcular de novo.
+- O layout do arquivo é o mesmo da CETIP:
+  - 18 colunas, TAB, cp1252, lançamento 960;
+  - descrição `PAGAMENTO DE PRÊMIO <tipo> <ativo>`;
+  - a data de lançamento e a de liquidação são a data de pagamento informada.
+- Para o manual gravar na mesma pasta da CETIP, deixe `PASTA_MANUAL = ""` no `parametros.py`. Aí ele sobrescreve o MTCAIXA da CETIP.
