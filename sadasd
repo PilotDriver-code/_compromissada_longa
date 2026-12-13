@@ -1,0 +1,99 @@
+# Prêmio manual: correção do filtro por base e das caixinhas no tema claro
+ 
+**1. O filtro LZ / XZ / BN7 escondia todas as linhas.** O filtro lia a base de uma célula da tabela. Com a coluna nova da caixinha, essa célula mudou de lugar (da coluna 0 para a 1). Agora o filtro lê a base direto da linha da prévia e não depende mais da posição da coluna.
+ 
+**2. A caixinha quase não aparecia no tema claro.** O Windows desenha a caixinha branca em fundo branco. Agora ela tem estilo próprio nos dois temas: borda cinza quando está desmarcada e laranja com ✓ branco quando está marcada.
+ 
+Só muda o **`app/pages/premio.py`**. São 4 trechos.
+ 
+---
+ 
+## 1. Ícone da caixinha marcada (no topo, logo depois da linha do `calendar`)
+ 
+**Procure:**
+ 
+```python
+icons._PATHS.setdefault("calendar", '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/>')
+```
+ 
+**Troque por:**
+ 
+```python
+icons._PATHS.setdefault("calendar", '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/>')
+icons._PATHS.setdefault("check", '<path d="M5 12.5l4.5 4.5L19 7.5"/>')
+```
+ 
+## 2. Função nova `estilo_caixinhas` (logo antes de `def larguras(`)
+ 
+**Procure:**
+ 
+```python
+def larguras(tb: W.QTableWidget, ws: list[int], esticar: int):
+```
+ 
+**Troque por:**
+ 
+```python
+def estilo_caixinhas(tb: W.QTableWidget):
+    """Caixinha de marcar visível nos dois temas (no claro, a do sistema some no fundo branco)."""
+    t = theme.current()
+    tb.setStyleSheet(tb.styleSheet() + f"""
+        QTableWidget::indicator {{ width: 15px; height: 15px; border-radius: 4px;
+                                   border: 1px solid {t['border_strong']}; background: {t['surface']}; }}
+        QTableWidget::indicator:hover {{ border-color: {t['accent']}; }}
+        QTableWidget::indicator:checked {{ background: {t['accent']}; border-color: {t['accent']};
+                                           image: url("{_svg('check', '#ffffff')}"); }}
+    """)
+ 
+ 
+def larguras(tb: W.QTableWidget, ws: list[int], esticar: int):
+```
+ 
+## 3. Estilo das caixinhas (`def _restyle`)
+ 
+**Procure:**
+ 
+```python
+        for tb in (self.tb_titulos, self.tb_radar, self.tb_sem, self.tb_m, self.tb_m_sem):
+            estilo_tabela(tb)
+```
+ 
+**Troque por:**
+ 
+```python
+        for tb in (self.tb_titulos, self.tb_radar, self.tb_sem, self.tb_m, self.tb_m_sem):
+            estilo_tabela(tb)
+        for tb in (self.tb_m, self.tb_m_sem):
+            estilo_caixinhas(tb)
+```
+ 
+## 4. Filtro por base (`def _filtrar_m`)
+ 
+**Procure:**
+ 
+```python
+        for r in range(len(res.linhas)):
+            self.tb_m.setRowHidden(r, base is not None and self.tb_m.item(r, 1).data(Qt.ItemDataRole.UserRole) != base)
+```
+ 
+Se no seu arquivo estiver `item(r, 0)` em vez de `item(r, 1)`, é o mesmo trecho. Troque do mesmo jeito. Era isso que deixava o filtro vazio:
+ 
+```python
+        for r in range(len(res.linhas)):
+            self.tb_m.setRowHidden(r, base is not None and self.tb_m.item(r, 0).data(Qt.ItemDataRole.UserRole) != base)
+```
+ 
+**Troque por:**
+ 
+```python
+        for r, l in enumerate(res.linhas):           # a ordem das linhas da tabela é a de res.linhas
+            self.tb_m.setRowHidden(r, base is not None and l.base != base)
+```
+ 
+---
+ 
+## Para conferir
+ 
+1. Na Prévia, clique em **LZ**: aparecem só as linhas do LZ. Clique em **Todas**: aparecem todas.
+2. No tema claro, as caixinhas da Prévia ficam laranja com ✓, e as de Fora do MTCAIXA ficam com borda cinza, vazias.
+ 
