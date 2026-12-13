@@ -1,34 +1,43 @@
 """
-Query do movimento no Athena (compras e vendas por operação), usada pelo prêmio manual.
+Query da posição no Athena para o PRÊMIO MANUAL.
 
-Tabela: tbih3_movimento_fundo_renda_fixa. As partições ano, mes e dia são NÚMEROS.
+O código clearing vem do cadastro de lastro (tbih3_cadastro_ativo_lastro_renda_fixa), ligado à
+posição por codigo_ativo_lastro + sigla_sistema_origem.
+
+Diferença para a query da CETIP (query_posicao.py): esta traz TODAS as datas da janela,
+por operação. A Central escolhe a última data de cada operação (base + carteira + ativo +
+codigo_operacao) e, se ela for anterior a D-1, confere no movimento se houve compra ou venda.
+
+>>> Se a sua query_posicao.py usa outra tabela ou outros nomes de coluna, ajuste aqui também. <<<
 
 Campos que a Central preenche:
-    {dias}         ex.: (ano = 2026 AND mes = 12 AND dia = 10) OR (ano = 2026 AND mes = 12 AND dia = 11)
-    {bases}        ex.: 'LZ', 'XZ'
-    {operacoes}    códigos das operações paradas, ex.: 'L420474', 'L420475'
-    {compra}       'C'
-    {venda}        'V'
+    {bases}      ex.: 'LZ', 'XZ', 'BN7'
+    {titulos}    ativos informados, ex.: 'CRI019000AB', '19F0210606'
+    {data_de}    1º dia da janela (D-5 útil ANBIMA), ex.: 2026-12-07
+    {data_ate}   último dia da janela (D-1 útil ANBIMA), ex.: 2026-12-11
 
 Colunas que a Central usa (maiúsculas não importam):
-    ano, mes, dia, sigla_carteira, sigla_sistema_origem, codigo_operacao,
-    codigo_lastro, tipo_operacao, quantidade_movimento
+    codigo_sistema, sigla_carteira, data_posicao, codigo_operacao, codigo_lastro,
+    tipo_ativo, clearing, qtd_total
 """
 
-QUERY_MOVIMENTO = """
+QUERY_POSICAO_MANUAL = """
 SELECT
-    m.ano,
-    m.mes,
-    m.dia,
-    m.sigla_carteira,
-    m.sigla_sistema_origem,
-    m.codigo_operacao,
-    m.codigo_lastro,
-    m.tipo_operacao,
-    m.quantidade_movimento
-FROM "db_corp_custodiademercadodecapitais_hubdadosinvesmentservices_sor_01"."tbih3_movimento_fundo_renda_fixa" m
-WHERE ({dias})
-  AND m.sigla_sistema_origem IN ({bases})
-  AND m.codigo_operacao IN ({operacoes})
-  AND m.tipo_operacao IN ('{compra}', '{venda}')
+    POSICAO.sigla_sistema_origem          AS codigo_sistema,
+    POSICAO.sigla_carteira,
+    POSICAO.data_posicao,
+    POSICAO.codigo_operacao,
+    POSICAO.codigo_ativo_lastro           AS codigo_lastro,
+    POSICAO.tipo_ativo,
+    TRIM(LASTRO.codigo_clearing)          AS clearing,
+    POSICAO.quantidade_total              AS qtd_total
+FROM db_corp_custodiademercadodecapitais_hubdadosinvesmentservices_sor_01.tbih3_posicao_fundo_renda_fixa POSICAO
+JOIN db_corp_custodiademercadodecapitais_hubdadosinvesmentservices_sor_01.tbih3_cadastro_ativo_lastro_renda_fixa LASTRO
+  ON POSICAO.codigo_ativo_lastro = LASTRO.codigo_lastro
+ AND POSICAO.sigla_sistema_origem = LASTRO.sigla_sistema_origem
+WHERE POSICAO.data_posicao >= TIMESTAMP '{data_de} 00:00:00'
+  AND POSICAO.data_posicao <= TIMESTAMP '{data_ate} 23:59:59'
+  AND POSICAO.sigla_sistema_origem IN ({bases})
+  AND POSICAO.indicador_publico_privado = 'I'
+  AND TRIM(LASTRO.codigo_clearing) IN ({titulos})
 """
