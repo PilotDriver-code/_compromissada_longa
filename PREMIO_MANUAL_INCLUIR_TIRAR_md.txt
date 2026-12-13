@@ -1,39 +1,145 @@
-# Prêmio manual: incluir ou tirar do MTCAIXA, coluna Posição e motivos curtos
+# Prêmio manual: conferência com o movimento + incluir/tirar do MTCAIXA (guia único)
 
-## O que muda
+**Ponto de partida:** a versão com o **popup de ativos** (guia `PREMIO_MANUAL_POPUP`). Este guia **substitui os dois anteriores** (`PREMIO_MANUAL_MOVIMENTO` e `PREMIO_MANUAL_INCLUIR_TIRAR`). Não precisa aplicar nenhum deles antes.
 
-- **Aba Fora do MTCAIXA:**
-  - cada operação tem uma **caixinha**; marcou, ela vai na hora para a Prévia com a **quantidade da última posição**;
-  - ativo sem posição nenhuma não tem caixinha, porque não há o que lançar.
+## O que entra
+
+**Conferência da posição (fonte Athena)**
+- **Posição:** a última posição é olhada **por operação** (base + carteira + ativo + `codigo_operacao`), na janela de 5 dias úteis.
+- **Posição em D-1:** usa a quantidade e acabou.
+- **Parada antes de D-1:** busca as compras (`C`) e vendas (`V`) na `tbih3_movimento_fundo_renda_fixa` depois da data da posição, até D-1. A quantidade fica: posição + compras − vendas.
+  - **atualizada:** mudou e continua positiva; **entra**;
+  - **vendida:** zerou; fica **fora**;
+  - **parada, sem movimento:** fica **fora** (pode ter faltado carga) e você decide.
+- **Lastro:** o do movimento é conferido com o da posição.
+- **Excel de conferência:** `Saida\Manual\CONFERENCIA_POSICAO_<data_hora>.xlsx`, com LZ, XZ e BN7 juntos. É gravado no Calcular prévia e abre pelo botão **Conferência (Excel)**.
+
+**Na tela**
 - **Prévia:**
-  - cada linha tem uma **caixinha marcada**; desmarcou, as operações dela vão para Fora do MTCAIXA (motivo "Retirada por você");
-  - para desfazer, é só marcar de novo lá;
-  - totais, quadros e "Linhas do MTCAIXA" se refazem na hora;
-  - a linha incluída aparece como **"✓ Incluída por você"**.
-- **Gerar MTCAIXA** grava exatamente o que está na Prévia, com as suas escolhas. O status mostra "Prévia alterada por você: N incluída(s), M retirada(s)". Cada escolha fica registrada no console (Execução).
-- **Parada sem movimento** agora começa **fora**. Você marca se quiser incluir.
-- **Coluna Posição** (na Prévia e em Fora do MTCAIXA): D-1, D-2 (10/12), D-3 (09/12)... contando dias úteis ANBIMA.
-- **Motivos curtos** na tela, no console e no Excel:
-  - "Atualizada: houve compra depois de 10/12" (ou venda parcial, ou compra e venda);
-  - "Vendida em 11/12";
-  - "Parada desde 09/12, sem compra ou venda depois (pode ser carga)";
-  - "· lastro diferente no movimento", quando for o caso.
-
-  As quantidades ficam no Excel de conferência, que ganhou a coluna "Posição".
-- **"Ajustada"** virou **"Atualizada pelo movimento"**.
+  - coluna **Posição** (D-1, D-2 (10/12)...) e coluna **Situação**, com o motivo curto no tooltip;
+  - caixinha **marcada** em cada linha; desmarcou, a linha vai para "Fora do MTCAIXA".
+- **Aba "Fora do MTCAIXA"** (antes "Sem posição"):
+  - mostra as vendidas, as paradas, as que você tirou e os ativos sem posição;
+  - caixinha em cada operação; marcou, ela entra na Prévia com a quantidade da última posição, como "✓ Incluída por você".
+- **Gerar MTCAIXA** grava o que está na Prévia. Cada escolha fica registrada no console.
 
 ## Arquivos
 
 | Arquivo | O que fazer |
 |---|---|
-| `tasks/premio/conferencia.py` | **substituir o arquivo inteiro** |
+| `tasks/premio/parametros.py` | adicionar um bloco no fim |
+| `tasks/premio/aws/query_posicao_manual.py` | **novo** |
+| `tasks/premio/aws/query_movimento.py` | **novo** |
+| `tasks/premio/conferencia.py` | **novo** |
 | `tasks/premio/manual.py` | **substituir o arquivo inteiro** |
 | `tasks/premio/saida.py` | trocar a função `gravar_manual_csv` |
-| `app/pages/premio.py` | 12 trechos |
+| `app/pages/premio.py` | 16 trechos |
+
+> **Confira a `query_posicao_manual.py`.** Ela usa a tabela e os nomes de coluna da query de posição que eu tenho (`tbih3_posicao_fundo_renda_fixa`, `quantidade_total`, `codigo_clearing`, `codigo_lastro`...). Se a sua `query_posicao.py` real usa outros nomes, ajuste nela também.
+
+> **Atalho:** o `CENTRAL_premio_manual.zip` já tem tudo isso. Só não use o zip se você tiver mexido nesses arquivos por conta própria.
 
 ---
 
-## 1. `tasks/premio/conferencia.py` (substituir inteiro)
+## 1. `tasks/premio/parametros.py`
+
+**No fim do arquivo, adicione:**
+
+```python
+# ---------------------------------------------------------------------------
+# Prêmio manual: conferência da posição com o movimento (só com a fonte Athena)
+# ---------------------------------------------------------------------------
+# Operação com última posição em D-1: usa a posição. Parada antes (D-2, D-3...): busca as
+# compras e vendas dela no movimento depois da data da posição, até D-1.
+MOV_COMPRA = "C"
+MOV_VENDA = "V"
+MOV_LOTE = 500                    # operações por consulta ao movimento (listas grandes vão em partes)
+NOME_CONFERENCIA = "CONFERENCIA_POSICAO_{carimbo}.xlsx"   # em Saida\Manual, gravado no Calcular prévia
+```
+
+## 2. `tasks/premio/aws/query_posicao_manual.py` (novo)
+
+```python
+"""
+Query da posição no Athena para o PRÊMIO MANUAL.
+
+Diferença para a query da CETIP (query_posicao.py): esta traz TODAS as datas da janela,
+por operação. A Central escolhe a última data de cada operação (base + carteira + ativo +
+codigo_operacao) e, se ela for anterior a D-1, confere no movimento se houve compra ou venda.
+
+>>> Se a sua query_posicao.py usa outra tabela ou outros nomes de coluna, ajuste aqui também. <<<
+
+Campos que a Central preenche:
+    {bases}      ex.: 'LZ', 'XZ', 'BN7'
+    {titulos}    ativos informados, ex.: 'CRI019000AB', '19F0210606'
+    {data_de}    1º dia da janela (D-5 útil ANBIMA), ex.: 2026-12-07
+    {data_ate}   último dia da janela (D-1 útil ANBIMA), ex.: 2026-12-11
+
+Colunas que a Central usa (maiúsculas não importam):
+    codigo_sistema, sigla_carteira, data_posicao, codigo_operacao, codigo_lastro,
+    tipo_ativo, clearing, qtd_total
+"""
+
+QUERY_POSICAO_MANUAL = """
+SELECT
+    p.sigla_sistema_origem      AS codigo_sistema,
+    p.sigla_carteira,
+    p.data_posicao,
+    p.codigo_operacao,
+    p.codigo_lastro,
+    p.tipo_ativo,
+    p.codigo_clearing           AS clearing,
+    p.quantidade_total          AS qtd_total
+FROM db_corp_custodiademercadodecapitais_hubdadosinvesmentservices_sor_01.tbih3_posicao_fundo_renda_fixa p
+WHERE p.sigla_sistema_origem IN ({bases})
+  AND p.indicador_publico_privado = 'I'
+  AND p.codigo_clearing IN ({titulos})
+  AND p.data_posicao >= TIMESTAMP '{data_de} 00:00:00'
+  AND p.data_posicao <  TIMESTAMP '{data_ate} 23:59:59'
+ORDER BY codigo_sistema, sigla_carteira, clearing, codigo_operacao, data_posicao
+"""
+```
+
+## 3. `tasks/premio/aws/query_movimento.py` (novo)
+
+```python
+"""
+Query do movimento no Athena (compras e vendas por operação), usada pelo prêmio manual.
+
+Tabela: tbih3_movimento_fundo_renda_fixa. As partições ano, mes e dia são NÚMEROS.
+
+Campos que a Central preenche:
+    {dias}         ex.: (ano = 2026 AND mes = 12 AND dia = 10) OR (ano = 2026 AND mes = 12 AND dia = 11)
+    {bases}        ex.: 'LZ', 'XZ'
+    {operacoes}    códigos das operações paradas, ex.: 'L420474', 'L420475'
+    {compra}       'C'
+    {venda}        'V'
+
+Colunas que a Central usa (maiúsculas não importam):
+    ano, mes, dia, sigla_carteira, sigla_sistema_origem, codigo_operacao,
+    codigo_lastro, tipo_operacao, quantidade_movimento
+"""
+
+QUERY_MOVIMENTO = """
+SELECT
+    m.ano,
+    m.mes,
+    m.dia,
+    m.sigla_carteira,
+    m.sigla_sistema_origem,
+    m.codigo_operacao,
+    m.codigo_lastro,
+    m.tipo_operacao,
+    m.quantidade_movimento
+FROM "db_corp_custodiademercadodecapitais_hubdadosinvesmentservices_sor_01"."tbih3_movimento_fundo_renda_fixa" m
+WHERE ({dias})
+  AND m.sigla_sistema_origem IN ({bases})
+  AND m.codigo_operacao IN ({operacoes})
+  AND m.tipo_operacao IN ('{compra}', '{venda}')
+"""
+```
+
+## 4. `tasks/premio/conferencia.py` (novo)
 
 ```python
 """
@@ -401,7 +507,7 @@ def gravar_excel(ops: list[Operacao], movs: list[Movimento], d1: date, pasta: Pa
     return caminho
 ```
 
-## 2. `tasks/premio/manual.py` (substituir inteiro)
+## 5. `tasks/premio/manual.py` (substituir o arquivo inteiro)
 
 ```python
 """
@@ -669,7 +775,7 @@ def executar(params: dict, ctx) -> str:
             f"O MTCAIXA ainda não foi gravado: confira e clique em Gerar MTCAIXA.")
 ```
 
-## 3. `tasks/premio/saida.py`
+## 6. `tasks/premio/saida.py`
 
 **Substitua a função inteira** `def gravar_manual_csv` (é a última do arquivo) por:
 
@@ -696,11 +802,39 @@ def gravar_manual_csv(res) -> Path:
 
 ---
 
-## 4. `app/pages/premio.py`
+## 7. `app/pages/premio.py`
 
-Em cada passo: **procure** o primeiro bloco e **troque** pelo segundo.
+Em cada passo: **procure** o primeiro bloco e **troque** pelo segundo. Quando o passo diz "substitua o método inteiro", troque do `def` até a linha antes do próximo `def`.
 
-### 4.1 Função nova `_caixinha` (logo antes de `def item(`)
+### 7.1 Texto do topo do arquivo
+
+**Procure:**
+
+```python
+        Prévia | Sem posição | Execução
+```
+
+**Troque por:**
+
+```python
+        Prévia | Fora do MTCAIXA | Execução
+```
+
+### 7.2 Dica da posição Athena (`HINT_FONTE`, no topo)
+
+**Procure:**
+
+```python
+    0: "Última posição de cada carteira ({dias} dias úteis), somando os trades.",
+```
+
+**Troque por:**
+
+```python
+    0: "Última posição de cada operação ({dias} dias úteis). Parada antes de D-1: conferida no movimento.",
+```
+
+### 7.3 Função nova `_caixinha` (logo antes de `def item(`)
 
 **Procure:**
 
@@ -724,15 +858,42 @@ def _caixinha(marcada: bool, dica: str = "") -> W.QTableWidgetItem:
 def item(texto, alinhar=None, cor=None, fundo=None, negrito=False, italico=False) -> W.QTableWidgetItem:
 ```
 
-### 4.2 Colunas da Prévia (`def _aba_previa`)
+### 7.4 Quadro do lado direito (`def _painel_manual`)
 
 **Procure:**
 
 ```python
-        cols = ["Base", "Carteira", "Ativo", "Pagamento", "Qtd total", "Trades", "PU do prêmio", "Valor", "Situação"]
+        self.t_m_sem = StatTile("Sem posição", "error")
+```
+
+**Troque por:**
+
+```python
+        self.t_m_sem = StatTile("Fora do MTCAIXA", "error")
+```
+
+### 7.5 Abas (`def _painel_manual`)
+
+**Procure:**
+
+```python
+        self.abas_m = Segmented(["Prévia", "Sem posição", "Execução"])
+```
+
+**Troque por:**
+
+```python
+        self.abas_m = Segmented(["Prévia", "Fora do MTCAIXA", "Execução"])
+```
+
+### 7.6 Colunas da Prévia (`def _aba_previa`)
+
+**Procure:**
+
+```python
+        cols = ["Base", "Carteira", "Ativo", "Pagamento", "Qtd total", "Trades", "PU do prêmio", "Valor"]
         self.tb_m = nova_tabela(cols)
-        larguras(self.tb_m, [46, 110, 120, 90, 100, 60, 110, 100, 0], 8)
-        self.tb_m.setToolTip("Passe o mouse na Situação para ver o detalhe da conferência com o movimento")
+        larguras(self.tb_m, [46, 110, 120, 90, 100, 60, 120, 0], 7)
 ```
 
 **Troque por:**
@@ -748,19 +909,53 @@ def item(texto, alinhar=None, cor=None, fundo=None, negrito=False, italico=False
         self._preenchendo = False
 ```
 
-### 4.3 Aba Fora do MTCAIXA (`def _aba_sem_posicao`)
+### 7.7 Botão do Excel de conferência (`def _aba_previa`)
+
+**Procure:**
+
+```python
+        self.bt_m_csv = GhostButton("Exportar CSV", "external")
+```
+
+**Troque por:**
+
+```python
+        self.bt_m_conf = GhostButton("Conferência (Excel)", "external")
+        self.bt_m_conf.setToolTip("Abre o Excel com a posição de cada operação e o que veio do movimento")
+        self.bt_m_conf.clicked.connect(self._abrir_conferencia)
+        self.bt_m_conf.setVisible(False)
+        self.bt_m_csv = GhostButton("Exportar CSV", "external")
+```
+
+### 7.8 Botões do rodapé (`def _aba_previa`, logo abaixo)
+
+**Procure:**
+
+```python
+        rod.addWidget(self.bt_m_csv)
+```
+
+**Troque por:**
+
+```python
+        rod.addWidget(self.bt_m_conf)
+        rod.addWidget(self.bt_m_csv)
+```
+
+### 7.9 Aba Fora do MTCAIXA (`def _aba_sem_posicao`)
 
 **Procure:**
 
 ```python
         self.cx_m_sem = Caixa(lambda t: (
-            f'<b style="color:{t["ink"]};">O que não entra no MTCAIXA.</b><br>'
-            f'<span style="color:{t["ink_muted"]};">Ativos sem posição em nenhuma base marcada e operações '
-            f'paradas antes de D-1 que foram vendidas (o movimento zerou a posição). O detalhe de todas as '
-            f'operações está no Excel de conferência.</span>'))
+            f'<b style="color:{t["ink"]};">Ativos informados que não têm posição em nenhuma base marcada.</b><br>'
+            f'<span style="color:{t["ink_muted"]};">Não entram no MTCAIXA. Confira o código do ativo, as bases '
+            f'marcadas e a fonte da posição (Athena ou arquivo VCRAPRF).</span>'))
         lay.addWidget(self.cx_m_sem)
-        self.tb_m_sem = nova_tabela(["Base", "Carteira", "Ativo", "Operação", "Motivo"])
-        larguras(self.tb_m_sem, [46, 120, 120, 100, 0], 4)
+        self.tb_m_sem = nova_tabela(["Ativo", "PU do prêmio", "Pagamento", "Situação"])
+        larguras(self.tb_m_sem, [130, 130, 100, 0], 3)
+        lay.addWidget(self.tb_m_sem, 1)
+        self.v_m_sem = Vazio(w, "Calcule a prévia para ver os ativos sem posição.")
 ```
 
 **Troque por:**
@@ -777,64 +972,106 @@ def item(texto, alinhar=None, cor=None, fundo=None, negrito=False, italico=False
         larguras(self.tb_m_sem, [30, 46, 110, 115, 90, 95, 120, 0], 7)
         self.tb_m_sem.itemChanged.connect(self._marcou_fora)
         self._fora_lista: list = []
+        lay.addWidget(self.tb_m_sem, 1)
+        self.v_m_sem = Vazio(w, "Calcule a prévia para ver o que fica fora do MTCAIXA.")
 ```
 
-### 4.4 Quadros (`def _mostrar_manual`)
+### 7.10 `def _limpar_manual`
 
 **Procure:**
 
 ```python
-        vendidas = sum(1 for f in res.fora if f["operacao"])
-        alertas = sum(1 for l in res.linhas if l.situacao in ("AJUSTADA", "SEM_MOVIMENTO"))
-        self.t_m_sem.set(len(res.fora), f"{len(res.sem_posicao)} sem posição  ·  {vendidas} vendida(s)")
-        if alertas:
-            self.t_m_valor.set(_brl(res.total()), f"{len(res.linhas)} lançamento(s)  ·  {alertas} a conferir")
+        for tl in (self.t_m_ativos, self.t_m_cart, self.t_m_valor, self.t_m_sem):
+            tl.set("—", "")
+        for i, n in enumerate(["Prévia", "Sem posição", "Execução"]):
 ```
 
 **Troque por:**
 
 ```python
+        for tl in (self.t_m_ativos, self.t_m_cart, self.t_m_valor, self.t_m_sem):
+            tl.set("—", "")
+        self.bt_m_conf.setVisible(False)
+        for i, n in enumerate(["Prévia", "Fora do MTCAIXA", "Execução"]):
+```
+
+### 7.11 `def _mostrar_manual` (substitua o método inteiro)
+
+**Procure:**
+
+```python
+    def _mostrar_manual(self, res, novo: bool = True):
+        self._res_manual = res
+        if novo:
+            self._previa_ok = True
+            self._estado_m = (f"Nada foi gravado ainda. Posição: {res.origem}.", "info")
+        com = len({l.ativo for l in res.linhas})
+        cart = {(l.base, l.carteira) for l in res.linhas}
+        self.t_m_ativos.set(len(res.ativos), f"{com} com posição")
+        self.t_m_cart.set(len(cart), "  ·  ".join(f"{b} {sum(1 for x in cart if x[0] == b)}" for b in res.bases))
+        self.t_m_valor.set(_brl(res.total()), f"soma dos MTCAIXA  ·  {len(res.linhas)} lançamento(s)")
+        nomes = ", ".join(a.ativo for a in res.sem_posicao[:3]) + (" ..." if len(res.sem_posicao) > 3 else "")
+        self.t_m_sem.set(len(res.sem_posicao), nomes or "nenhum")
+        for i, n in enumerate([f"Prévia  {len(res.linhas)}", f"Sem posição  {len(res.sem_posicao)}", "Execução"]):
+            self.abas_m._group.button(i).setText(n)
+
+        self._preencher_m(res)
+        self._preencher_m_sem(res)
+        for v in (self.v_m_previa, self.v_m_sem):
+            v.set_vazio(False)
+        bases_com = [b for b in res.bases if res.linhas_da_base(b)]
+        self.bt_m_gerar.setText(f"▶  Gerar MTCAIXA ({', '.join(bases_com)})" if bases_com else "▶  Gerar MTCAIXA")
+        self.bt_m_gerar.setEnabled(self._previa_ok and bool(res.linhas))
+        self.bt_m_csv.setEnabled(self._previa_ok and bool(res.linhas or res.sem_posicao))
+        self._pintar_status_m()
+        if novo:
+            self._ir_para_m(0 if res.linhas else 1)
+```
+
+**Troque por:**
+
+```python
+    def _mostrar_manual(self, res, novo: bool = True):
+        self._res_manual = res
+        if novo:
+            self._previa_ok = True
+            self._estado_m = (f"O MTCAIXA ainda não foi gravado. Posição: {res.origem}.", "info")
+        com = len({l.ativo for l in res.linhas})
+        cart = {(l.base, l.carteira) for l in res.linhas}
+        self.t_m_ativos.set(len(res.ativos), f"{com} com posição")
+        self.t_m_cart.set(len(cart), "  ·  ".join(f"{b} {sum(1 for x in cart if x[0] == b)}" for b in res.bases))
+        self.t_m_valor.set(_brl(res.total()), f"soma dos MTCAIXA  ·  {len(res.linhas)} lançamento(s)")
         fora = res.fora
         ops_fora = sum(1 for f in fora if f["op"] is not None)
         alertas = sum(1 for l in res.linhas if l.situacao in ("ATUALIZADA", "INCLUIDA"))
         self.t_m_sem.set(len(fora), f"{len(res.sem_posicao)} sem posição  ·  {ops_fora} operação(ões)")
         if alertas:
             self.t_m_valor.set(_brl(res.total()), f"{len(res.linhas)} lançamento(s)  ·  {alertas} a conferir")
-```
-
-### 4.5 Nome das abas (`def _mostrar_manual`, logo abaixo)
-
-**Procure:**
-
-```python
-        for i, n in enumerate([f"Prévia  {len(res.linhas)}", f"Fora do MTCAIXA  {len(res.fora)}", "Execução"]):
-```
-
-**Troque por:**
-
-```python
         for i, n in enumerate([f"Prévia  {len(res.linhas)}", f"Fora do MTCAIXA  {len(fora)}", "Execução"]):
-```
+            self.abas_m._group.button(i).setText(n)
 
-### 4.6 Botão CSV (`def _mostrar_manual`, mais abaixo)
-
-**Procure:**
-
-```python
-        self.bt_m_csv.setEnabled(self._previa_ok and bool(res.linhas or res.fora))
-```
-
-**Troque por:**
-
-```python
+        self._preencher_m(res)
+        self._preencher_m_sem(res)
+        for v in (self.v_m_previa, self.v_m_sem):
+            v.set_vazio(False)
+        bases_com = [b for b in res.bases if res.linhas_da_base(b)]
+        self.bt_m_gerar.setText(f"▶  Gerar MTCAIXA ({', '.join(bases_com)})" if bases_com else "▶  Gerar MTCAIXA")
+        self.bt_m_gerar.setEnabled(self._previa_ok and bool(res.linhas))
         self.bt_m_csv.setEnabled(self._previa_ok and bool(res.linhas or fora))
+        self.bt_m_conf.setVisible(res.conferencia is not None)
+        self._pintar_status_m()
+        if novo:
+            self._ir_para_m(0 if res.linhas else 1)
 ```
 
-### 4.7 Começo do `def _preencher_m`
+### 7.12 `def _preencher_m` (substitua o método inteiro; vem junto o método novo `_item_situacao`)
 
 **Procure:**
 
 ```python
+    def _preencher_m(self, res):
+        from tasks.premio.calculo import fmt_num, fmt_qtd
+
         t = theme.current()
         tb = self.tb_m
         tb.setRowCount(len(res.linhas))
@@ -845,11 +1082,23 @@ def item(texto, alinhar=None, cor=None, fundo=None, negrito=False, italico=False
                 item(l.ativo, negrito=True),
                 item(l.data.strftime("%d/%m/%Y"), AL_C),
                 item(fmt_qtd(l.qtd), AL_R),
+                item(l.trades, AL_C, t["ink_muted"]),
+                item(fmt_num(l.pu, 8), AL_R),
+                item(fmt_num(l.valor), AL_R, negrito=True),
+            ]
+            for c, it in enumerate(linha):
+                tb.setItem(r, c, it)
+            tb.item(r, 0).setData(Qt.ItemDataRole.UserRole, l.base)
+        self.fil_m.contar(0, {"Todas": len(res.linhas), **{b: len(res.linhas_da_base(b)) for b in self.P.BASES}})
+        self._filtrar_m()
 ```
 
 **Troque por:**
 
 ```python
+    def _preencher_m(self, res):
+        from tasks.premio.calculo import fmt_num, fmt_qtd
+
         t = theme.current()
         forte, _ = _cores(t)
         tb = self.tb_m
@@ -866,49 +1115,19 @@ def item(texto, alinhar=None, cor=None, fundo=None, negrito=False, italico=False
                 item(l.posicao, AL_C, t["ink_muted"] if l.posicao in ("D-1", "arquivo") else forte["warn"],
                      negrito=l.posicao not in ("D-1", "arquivo")),
                 item(fmt_qtd(l.qtd), AL_R),
-```
-
-### 4.8 Fim do `def _preencher_m`
-
-**Procure:**
-
-```python
-            tb.item(r, 0).setData(Qt.ItemDataRole.UserRole, l.base)
-        self.fil_m.contar(0, {"Todas": len(res.linhas), **{b: len(res.linhas_da_base(b)) for b in self.P.BASES}})
-        self._filtrar_m()
-```
-
-**Troque por:**
-
-```python
+                item(l.trades, AL_C, t["ink_muted"]),
+                item(fmt_num(l.pu, 8), AL_R),
+                item(fmt_num(l.valor), AL_R, negrito=True),
+                self._item_situacao(l),
+            ]
+            for c, it in enumerate(linha):
+                tb.setItem(r, c, it)
             tb.item(r, 1).setData(Qt.ItemDataRole.UserRole, l.base)
         self._preenchendo = False
         self.fil_m.contar(0, {"Todas": len(res.linhas), **{b: len(res.linhas_da_base(b)) for b in self.P.BASES}})
         self._filtrar_m()
         tb.verticalScrollBar().setValue(rolagem)
-```
 
-### 4.9 `def _item_situacao` (substitua o começo do método)
-
-**Procure:**
-
-```python
-    def _item_situacao(self, l):
-        """Situação da linha: D-1 (cinza), ajustada / parada sem movimento (laranja), arquivo VCRAPRF."""
-        t = theme.current()
-        forte, _ = _cores(t)
-        texto, cor = {
-            "EM_DIA": ("Posição de D-1", t["ink_muted"]),
-            "AJUSTADA": ("! Ajustada pelo movimento", forte["warn"]),
-            "SEM_MOVIMENTO": ("! Parada, sem movimento", forte["warn"]),
-            "ARQUIVO": ("Arquivo VCRAPRF", t["ink_muted"]),
-        }.get(l.situacao, (l.situacao, t["ink_muted"]))
-        it = item(texto, None, cor, negrito=l.situacao in ("AJUSTADA", "SEM_MOVIMENTO"))
-```
-
-**Troque por:**
-
-```python
     def _item_situacao(self, l):
         """Situação da linha: D-1 (cinza), atualizada pelo movimento (laranja), incluída por você (destaque)."""
         t = theme.current()
@@ -921,9 +1140,12 @@ def item(texto, alinhar=None, cor=None, fundo=None, negrito=False, italico=False
             "ARQUIVO": ("Arquivo VCRAPRF", t["ink_muted"]),
         }.get(l.situacao, (l.situacao, t["ink_muted"]))
         it = item(texto, None, cor, negrito=l.situacao not in ("EM_DIA", "ARQUIVO"))
+        if l.obs:
+            it.setToolTip(l.obs.replace("; op ", "\nop "))
+        return it
 ```
 
-### 4.10 `def _filtrar_m` (a base agora fica na coluna 1)
+### 7.13 `def _filtrar_m` (a base agora fica na coluna 1)
 
 **Procure:**
 
@@ -937,7 +1159,7 @@ self.tb_m.item(r, 0).data(Qt.ItemDataRole.UserRole) != base)
 self.tb_m.item(r, 1).data(Qt.ItemDataRole.UserRole) != base)
 ```
 
-### 4.11 Rodapé da Prévia (`def _rodape_m`)
+### 7.14 Rodapé da Prévia (`def _rodape_m`)
 
 **Procure:**
 
@@ -952,21 +1174,21 @@ self.tb_m.item(r, 1).data(Qt.ItemDataRole.UserRole) != base)
                             f'&nbsp;&nbsp; · &nbsp;desmarque a caixinha para tirar do MTCAIXA</span>')
 ```
 
-### 4.12 `def _preencher_m_sem` (substitua o método inteiro; vêm junto 3 métodos novos)
+### 7.15 `def _preencher_m_sem` (substitua o método inteiro; vêm junto 3 métodos novos)
 
 **Procure:**
 
 ```python
     def _preencher_m_sem(self, res):
+        from tasks.premio.calculo import fmt_num
+
         t = theme.current()
         forte, _ = _cores(t)
         tb = self.tb_m_sem
-        tb.setRowCount(len(res.fora))
-        for r, f in enumerate(res.fora):
-            linha = [item(f["base"], AL_C, t["ink_muted"], negrito=True), item(f["carteira"]),
-                     item(f["ativo"], negrito=True), item(f["operacao"]),
-                     item(f["motivo"], None, forte[f.get("tom", "error")])]
-            linha[4].setToolTip(f["motivo"])
+        tb.setRowCount(len(res.sem_posicao))
+        for r, a in enumerate(res.sem_posicao):
+            linha = [item(a.ativo), item(fmt_num(a.pu, 8), AL_R), item(a.data.strftime("%d/%m/%Y"), AL_C),
+                     item(f"sem posição em {', '.join(res.bases)}", None, forte["error"])]
             for c, it in enumerate(linha):
                 tb.setItem(r, c, it)
         self.v_m_sem.set_vazio(False)
@@ -1045,11 +1267,33 @@ self.tb_m.item(r, 1).data(Qt.ItemDataRole.UserRole) != base)
         QtCore.QTimer.singleShot(0, lambda: self._mostrar_manual(res, novo=False))
 ```
 
+### 7.16 Método novo `_abrir_conferencia` (logo antes de `def _abrir_pasta_manual`)
+
+**Procure:**
+
+```python
+    def _abrir_pasta_manual(self):
+```
+
+**Troque por:**
+
+```python
+    def _abrir_conferencia(self):
+        caminho = getattr(self._res_manual, "conferencia", None)
+        if caminho is None or not Path(caminho).exists():
+            self.toast("O Excel de conferência não foi encontrado. Calcule a prévia de novo.", "warn")
+            return
+        open_path(Path(caminho))
+
+    def _abrir_pasta_manual(self):
+```
+
 ---
 
 ## Para conferir
 
-1. Calcule a prévia. As vendidas e as paradas sem movimento aparecem em **Fora do MTCAIXA**, com a coluna Posição (D-2, D-3...) e a quantidade da última posição.
-2. Marque uma delas. Ela some de lá e aparece na Prévia como "✓ Incluída por você". O valor total e o "Gerar MTCAIXA (...)" se atualizam.
-3. Na Prévia, desmarque uma linha. Ela vai para Fora do MTCAIXA como "Retirada por você". Marque lá para voltar.
-4. Gere o MTCAIXA e confira se o arquivo tem exatamente as linhas da Prévia.
+1. **Calcular prévia (Athena):** o console mostra a seção **[3] Conferência com o movimento**, com um aviso curto por operação parada. O botão **Conferência (Excel)** aparece no rodapé.
+2. **Prévia:** tem as colunas Posição e Situação. Desmarque uma linha: ela vai para Fora do MTCAIXA.
+3. **Fora do MTCAIXA:** marque uma operação: ela volta para a Prévia como "✓ Incluída por você".
+4. **Gerar MTCAIXA:** o arquivo sai com exatamente as linhas da Prévia.
+5. **Se der erro de coluna:** a mensagem diz qual query (posição manual ou movimento) e qual coluna faltou.
