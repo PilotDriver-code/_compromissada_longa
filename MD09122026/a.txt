@@ -1,484 +1,294 @@
-# Prêmio manual: código/descrição do lançamento + incluir/tirar todas (guia único)
+# Arquivos de conferência no formato americano (US)
 
-**Ponto de partida:** a versão com o **net da posição** (guia `PREMIO_MANUAL_NET_POSICAO`). Este guia **substitui** os guias `PREMIO_MANUAL_LANCAMENTO` e `PREMIO_MANUAL_TODAS`, então não aplique nenhum dos dois.
+**O que muda:** os **arquivos de conferência** passam a sair no padrão da sua máquina (americano):
 
-## 1. Código e descrição do lançamento (opcionais)
+| | Antes (BR) | Agora (US) |
+|---|---|---|
+| Separador de colunas do CSV | `;` | `,` |
+| Número | `1.234,56` | `1234.56` |
+| Data | `15/01/2027` | `01/15/2027` |
 
-No painel do Manual, abaixo de "Posição (SAC)", entra o campo **Lançamento (opcional)**:
-
-- **Código** (só números, até 6): vai na coluna 5 do MTCAIXA. Em branco: **960**.
-- **Descrição** (até 60 caracteres, em maiúsculas): substitui o "PAGAMENTO DE PRÊMIO". O tipo e o código do ativo continuam no fim. Exemplo: `PROVISÃO PDD CRI-I CRI019000AB`.
-- **Prévia:** muda na hora (veja em "Linhas do MTCAIXA"), sem precisar calcular de novo.
-- **Mudou depois de gravar:** o status avisa para gerar de novo. O console registra o código e a descrição usados.
-- **Não fica salvo:** ao abrir a Central, os campos voltam em branco. Assim ninguém lança PDD sem querer num prêmio normal.
-- **CETIP:** continua sempre com 960 e PAGAMENTO DE PRÊMIO.
-
-## 2. Incluir todas / tirar todas
-
-- **Fora do MTCAIXA:** botão **"Incluir todas (N)"** acima da tabela. Leva todas as operações para a Prévia com a quantidade da última posição.
-- **Prévia:** botão **"Tirar todas (N)"** na barra do filtro. Respeita o filtro de base: com LZ marcado, tira só as do LZ.
-- **Confirmação:** os dois pedem uma confirmação rápida num popup. Cancelar não muda nada.
-- **Caixinha de cada linha:** continua igual, muda na hora.
+- **Vale para:**
+  - os CSVs do radar, das posições sem operação e da prévia manual;
+  - as datas do Excel de conferência. Os números do Excel já seguiam o padrão da máquina.
+- **Não vale para o MTCAIXA:** ele continua como está, seguindo `FORMATO_DATA` e `SEP_DECIMAL`.
+- **Para voltar ao formato brasileiro:** troque `FORMATO_CONFERENCIA = "US"` por `"BR"` no `parametros.py`.
+- **Textos não mudam:** escritos como "D-4 (08/12)" ou "vendida em 11/12" continuam como estão.
 
 ## Arquivos
 
 | Arquivo | O que fazer |
 |---|---|
-| `tasks/premio/saida.py` | 3 trechos |
-| `tasks/premio/manual.py` | 1 trecho |
-| `app/pages/premio.py` | 12 trechos |
+| `tasks/premio/parametros.py` | 1 trecho |
+| `tasks/premio/saida.py` | 4 trechos (funções inteiras) |
+| `tasks/premio/conferencia.py` | 1 trecho |
 
 Em cada passo: **procure** o primeiro bloco e **troque** pelo segundo.
 
 ---
 
-## 1. `tasks/premio/saida.py`
+## 1. `tasks/premio/parametros.py`
 
-### 1.1 Começo de `def linha_mtcaixa`
+### 1.1 Logo abaixo da linha `SEP_DECIMAL = ...`
 
 **Procure:**
 
 ```python
-def linha_mtcaixa(seq: int, carteira: str, tipo_ativo: str, titulo: str, operacao: str,
-                  valor: Decimal, data_liq) -> list[str]:
-    dt = data_liq.strftime(P.FORMATO_DATA)
-    descricao = " ".join(x for x in (P.DESC_EVENTO, tipo_ativo, titulo) if x)   # sem o código da operação
+SEP_DECIMAL = ","           # separador decimal do valor no MTCAIXA ("," ou ".")
 ```
 
 **Troque por:**
 
 ```python
-def linha_mtcaixa(seq: int, carteira: str, tipo_ativo: str, titulo: str, operacao: str,
-                  valor: Decimal, data_liq, desc_evento: str | None = None, cod_lanc: str | None = None) -> list[str]:
-    """desc_evento / cod_lanc: só o prêmio manual troca (ex.: PDD). Vazio = PAGAMENTO DE PRÊMIO / 960."""
-    dt = data_liq.strftime(P.FORMATO_DATA)
-    evento = desc_evento or P.DESC_EVENTO
-    descricao = " ".join(x for x in (evento, tipo_ativo, titulo) if x)   # sem o código da operação
+SEP_DECIMAL = ","           # separador decimal do valor no MTCAIXA ("," ou ".")
+
+# Formato dos arquivos de CONFERÊNCIA (CSVs do radar, sem operação e prévia manual; Excel de conferência).
+# Não vale para o MTCAIXA (esse segue FORMATO_DATA e SEP_DECIMAL acima).
+#   "US": separador de colunas ",", número 1234.56 (sem milhar), data MM/DD/YYYY
+#   "BR": separador de colunas ";", número 1.234,56, data DD/MM/YYYY
+FORMATO_CONFERENCIA = "US"
 ```
 
-### 1.2 Coluna 5 (mesma função, um pouco abaixo)
+## 2. `tasks/premio/saida.py`
+
+### 2.1 Funções de formato + `def _gravar_csv` (substitua a função `_gravar_csv` inteira por este bloco)
 
 **Procure:**
 
 ```python
-        P.COD_LANC,        # 5  960
+def _gravar_csv(caminho: Path, cabecalho: list[str], linhas: list[list]) -> Path:
+    try:
+        with open(caminho, "w", encoding="cp1252", errors="replace", newline="") as fh:
+            w = csv.writer(fh, delimiter=";")
+            w.writerow(cabecalho)
+            w.writerows(linhas)
+    except PermissionError:
+        raise Falha(f"Não foi possível gravar {nome_curto(caminho)}. Se ele estiver aberto, feche e tente de novo.") from None
+    return caminho
 ```
 
 **Troque por:**
 
 ```python
-        cod_lanc or P.COD_LANC,   # 5  960 (ou o código informado no manual)
+# ---------------------------------------------------------------------------
+# Formato dos arquivos de conferência (parametros.FORMATO_CONFERENCIA: "US" ou "BR")
+# ---------------------------------------------------------------------------
+def _us() -> bool:
+    return str(getattr(P, "FORMATO_CONFERENCIA", "BR")).strip().upper() == "US"
+
+
+def _n(valor, casas: int = 2) -> str:
+    """Número do CSV de conferência. US: 1234.56 (sem milhar). BR: 1.234,56."""
+    if valor is None:
+        return ""
+    return f"{Decimal(valor):.{casas}f}" if _us() else fmt_num(valor, casas)
+
+
+def _q(valor) -> str:
+    """Quantidade do CSV de conferência (casas só se tiver fração). US: 1500.5. BR: 1.500,5."""
+    if valor is None:
+        return ""
+    if not _us():
+        return fmt_qtd(valor)
+    v = Decimal(valor)
+    return str(int(v)) if v == v.to_integral_value() else format(v.normalize(), "f")
+
+
+def _d(data) -> str:
+    """Data do CSV de conferência. US: MM/DD/YYYY. BR: DD/MM/YYYY."""
+    return data.strftime("%m/%d/%Y" if _us() else "%d/%m/%Y") if data else ""
+
+
+def _gravar_csv(caminho: Path, cabecalho: list[str], linhas: list[list]) -> Path:
+    try:
+        with open(caminho, "w", encoding="cp1252", errors="replace", newline="") as fh:
+            w = csv.writer(fh, delimiter="," if _us() else ";")
+            w.writerow(cabecalho)
+            w.writerows(linhas)
+    except PermissionError:
+        raise Falha(f"Não foi possível gravar {nome_curto(caminho)}. Se ele estiver aberto, feche e tente de novo.") from None
+    return caminho
 ```
 
-### 1.3 `def linhas_manual`
+### 2.2 `def gravar_radar` (substitua a função inteira)
 
 **Procure:**
 
 ```python
-    return [linha_mtcaixa(i, l.carteira, l.tipo_ativo, l.ativo, "", l.valor, l.data)
-            for i, l in enumerate(res.linhas_da_base(base), start=1)]
+def gravar_radar(radar: list, pasta: Path | None = None) -> Path:
+    pasta = pasta or pasta_saida()
+    cab = ["base", "conta", "titulo", "carteira", "qt_cetip", "qt_pos", "dif_qt", "valor_cetip",
+           "teorico", "dif_valor", "pu_premio", "n_trades", "operacoes", "status", "lancado",
+           "valor_lancado", "obs"]
+    linhas = []
+    for r in radar:
+        dif_valor = (r.valor_cetip - r.teorico) if (r.valor_cetip is not None and r.teorico is not None) else None
+        linhas.append([
+            r.base, r.conta, r.titulo, r.carteira,
+            "" if r.qtd_cetip is None else fmt_qtd(r.qtd_cetip),
+            "" if r.qtd_pos is None else fmt_qtd(r.qtd_pos),
+            "" if r.dif_qtd is None else fmt_qtd(r.dif_qtd),
+            "" if r.valor_cetip is None else fmt_num(r.valor_cetip),
+            "" if r.teorico is None else fmt_num(r.teorico),
+            "" if dif_valor is None else fmt_num(dif_valor),
+            "" if r.pu is None else fmt_num(r.pu, 8),
+            len(r.trades),
+            " | ".join(f"{t.operacao}:{fmt_qtd(t.qtd)}" for t in r.trades),
+            ROTULO[r.status], "S" if r.lanca else "N",
+            "" if r.valor_lancado is None else fmt_num(r.valor_lancado),
+            r.obs,
+        ])
+    return _gravar_csv(pasta / P.NOME_RADAR.format(carimbo=carimbo()), cab, linhas)
 ```
 
 **Troque por:**
 
 ```python
-    desc, cod = getattr(res, "descricao", "") or None, getattr(res, "codigo", "") or None
-    return [linha_mtcaixa(i, l.carteira, l.tipo_ativo, l.ativo, "", l.valor, l.data, desc, cod)
-            for i, l in enumerate(res.linhas_da_base(base), start=1)]
+def gravar_radar(radar: list, pasta: Path | None = None) -> Path:
+    pasta = pasta or pasta_saida()
+    cab = ["base", "conta", "titulo", "carteira", "qt_cetip", "qt_pos", "dif_qt", "valor_cetip",
+           "teorico", "dif_valor", "pu_premio", "n_trades", "operacoes", "status", "lancado",
+           "valor_lancado", "obs"]
+    linhas = []
+    for r in radar:
+        dif_valor = (r.valor_cetip - r.teorico) if (r.valor_cetip is not None and r.teorico is not None) else None
+        linhas.append([
+            r.base, r.conta, r.titulo, r.carteira,
+            "" if r.qtd_cetip is None else _q(r.qtd_cetip),
+            "" if r.qtd_pos is None else _q(r.qtd_pos),
+            "" if r.dif_qtd is None else _q(r.dif_qtd),
+            "" if r.valor_cetip is None else _n(r.valor_cetip),
+            "" if r.teorico is None else _n(r.teorico),
+            "" if dif_valor is None else _n(dif_valor),
+            "" if r.pu is None else _n(r.pu, 8),
+            len(r.trades),
+            " | ".join(f"{t.operacao}:{_q(t.qtd)}" for t in r.trades),
+            ROTULO[r.status], "S" if r.lanca else "N",
+            "" if r.valor_lancado is None else _n(r.valor_lancado),
+            r.obs,
+        ])
+    return _gravar_csv(pasta / P.NOME_RADAR.format(carimbo=carimbo()), cab, linhas)
 ```
 
-## 2. `tasks/premio/manual.py`
-
-### 2.1 `class ResultadoManual`
+### 2.3 `def gravar_sem_operacao` (substitua a função inteira)
 
 **Procure:**
 
 ```python
-    conferencia: object = None                            # Path do Excel de conferência
+def gravar_sem_operacao(sem_operacao: list, pasta: Path | None = None) -> Path:
+    """Uma linha por trade, com a quantidade e o teórico da carteira + título repetidos."""
+    pasta = pasta or pasta_saida()
+    cab = ["base", "carteira", "titulo", "conta_cetip", "codigo_operacao", "qtd_total",
+           "qtd_carteira_titulo", "pu_premio", "teorico_carteira_titulo"]
+    linhas = []
+    for s in sem_operacao:
+        for t in s.trades:
+            linhas.append([s.base, s.carteira, s.titulo, t.conta, t.operacao, fmt_qtd(t.qtd),
+                           fmt_qtd(s.qtd), "" if s.pu is None else fmt_num(s.pu, 8),
+                           "" if s.teorico is None else fmt_num(s.teorico)])
+    return _gravar_csv(pasta / P.NOME_SEM_OPERACAO.format(carimbo=carimbo()), cab, linhas)
 ```
 
 **Troque por:**
 
 ```python
-    conferencia: object = None                            # Path do Excel de conferência
-    descricao: str = ""                                   # descrição do lançamento (vazio = PAGAMENTO DE PRÊMIO)
-    codigo: str = ""                                      # código do lançamento (vazio = 960)
+def gravar_sem_operacao(sem_operacao: list, pasta: Path | None = None) -> Path:
+    """Uma linha por trade, com a quantidade e o teórico da carteira + título repetidos."""
+    pasta = pasta or pasta_saida()
+    cab = ["base", "carteira", "titulo", "conta_cetip", "codigo_operacao", "qtd_total",
+           "qtd_carteira_titulo", "pu_premio", "teorico_carteira_titulo"]
+    linhas = []
+    for s in sem_operacao:
+        for t in s.trades:
+            linhas.append([s.base, s.carteira, s.titulo, t.conta, t.operacao, _q(t.qtd),
+                           _q(s.qtd), "" if s.pu is None else _n(s.pu, 8),
+                           "" if s.teorico is None else _n(s.teorico)])
+    return _gravar_csv(pasta / P.NOME_SEM_OPERACAO.format(carimbo=carimbo()), cab, linhas)
 ```
 
-## 3. `app/pages/premio.py`
-
-### 3.1 Texto de ajuda do lançamento (topo do arquivo, logo antes de `HINT_ATIVOS = (`)
+### 2.4 `def gravar_manual_csv` (substitua a função inteira; é a última do arquivo)
 
 **Procure:**
 
 ```python
-HINT_ATIVOS = (
+def gravar_manual_csv(res) -> Path:
+    """Prévia como está na tela (com o que você incluiu ou tirou), o que ficou fora e as posições zeradas."""
+    cab = ["base", "carteira", "ativo", "tipo_ativo", "pagamento", "posicao", "qtd_total", "trades",
+           "pu_premio", "valor", "situacao", "obs"]
+    linhas = []
+    for l in res.linhas:
+        linhas.append([l.base, l.carteira, l.ativo, l.tipo_ativo, l.data.strftime("%d/%m/%Y"), l.posicao,
+                       fmt_qtd(l.qtd), l.trades, fmt_num(l.pu, 8), fmt_num(l.valor), l.situacao, l.obs])
+    pus = {a.ativo: a for a in res.ativos}
+    for f in res.fora:
+        a = pus.get(f["ativo"])
+        linhas.append([f["base"], f["carteira"], f["ativo"], "", a.data.strftime("%d/%m/%Y") if a else "",
+                       f["posicao"], fmt_qtd(f["qtd"]) if f["qtd"] is not None else "", 0,
+                       fmt_num(a.pu, 8) if a else "", "", "FORA",
+                       (f"op {f['operacao']}: " if f["operacao"] else "") + f["motivo"]])
+    for z in getattr(res, "zeradas", []):
+        a = pus.get(z["ativo"])
+        linhas.append([z["base"], z["carteira"], z["ativo"], "", a.data.strftime("%d/%m/%Y") if a else "", "",
+                       fmt_qtd(z["liquido"]), z["n_ops"], fmt_num(a.pu, 8) if a else "", "", "ZERADA",
+                       f"{z['motivo']} (positivo {fmt_qtd(z['positivo'])}, negativo {fmt_qtd(z['negativo'])}; "
+                       f"lastros {z['lastros']})"])
+    pasta = pasta_saida() / P.PASTA_MANUAL if P.PASTA_MANUAL else pasta_saida()
+    pasta.mkdir(parents=True, exist_ok=True)
+    return _gravar_csv(pasta / P.NOME_MANUAL_CSV.format(carimbo=carimbo()), cab, linhas)
 ```
 
 **Troque por:**
 
 ```python
-HINT_LANCAMENTO = ("Opcional. Em branco: {cod} e {desc}. Para outro evento com a mesma conta "
-                   "(ex.: PDD, participação nos lucros). O tipo e o código do ativo continuam no fim da descrição.")
-HINT_ATIVOS = (
+def gravar_manual_csv(res) -> Path:
+    """Prévia como está na tela (com o que você incluiu ou tirou), o que ficou fora e as posições zeradas."""
+    cab = ["base", "carteira", "ativo", "tipo_ativo", "pagamento", "posicao", "qtd_total", "trades",
+           "pu_premio", "valor", "situacao", "obs"]
+    linhas = []
+    for l in res.linhas:
+        linhas.append([l.base, l.carteira, l.ativo, l.tipo_ativo, _d(l.data), l.posicao,
+                       _q(l.qtd), l.trades, _n(l.pu, 8), _n(l.valor), l.situacao, l.obs])
+    pus = {a.ativo: a for a in res.ativos}
+    for f in res.fora:
+        a = pus.get(f["ativo"])
+        linhas.append([f["base"], f["carteira"], f["ativo"], "", _d(a.data) if a else "",
+                       f["posicao"], _q(f["qtd"]) if f["qtd"] is not None else "", 0,
+                       _n(a.pu, 8) if a else "", "", "FORA",
+                       (f"op {f['operacao']}: " if f["operacao"] else "") + f["motivo"]])
+    for z in getattr(res, "zeradas", []):
+        a = pus.get(z["ativo"])
+        linhas.append([z["base"], z["carteira"], z["ativo"], "", _d(a.data) if a else "", "",
+                       _q(z["liquido"]), z["n_ops"], _n(a.pu, 8) if a else "", "", "ZERADA",
+                       f"{z['motivo']} (positivo {_q(z['positivo'])}, negativo {_q(z['negativo'])}; "
+                       f"lastros {z['lastros']})"])
+    pasta = pasta_saida() / P.PASTA_MANUAL if P.PASTA_MANUAL else pasta_saida()
+    pasta.mkdir(parents=True, exist_ok=True)
+    return _gravar_csv(pasta / P.NOME_MANUAL_CSV.format(carimbo=carimbo()), cab, linhas)
 ```
 
-### 3.2 Popup de confirmação (logo antes de `class ResumoAtivos`)
+## 3. `tasks/premio/conferencia.py`
+
+### 3.1 Formato da data no Excel (dentro de `def gravar_excel`)
 
 **Procure:**
 
 ```python
-class ResumoAtivos(W.QFrame):
+                        if hasattr(c.value, "year"):
+                            c.number_format = "DD/MM/YYYY"
 ```
 
 **Troque por:**
 
 ```python
-class DialogoConfirmar(W.QDialog):
-    """Popup central curto de confirmação (mesmo visual do popup de ativos)."""
-
-    def __init__(self, parent, titulo: str, texto: str, botao: str):
-        super().__init__(parent)
-        self.setWindowFlags(Qt.WindowType.Dialog | Qt.WindowType.FramelessWindowHint)
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-        self.setModal(True)
-        t = theme.current()
-        fora = W.QVBoxLayout(self)
-        fora.setContentsMargins(0, 0, 0, 0)
-        card = W.QFrame()
-        card.setObjectName("PmConfirma")
-        card.setStyleSheet(f"#PmConfirma {{ background:{t['surface']}; border:1px solid {t['border']}; border-radius:14px; }}"
-                           f"#PmConfirma QLabel {{ background: transparent; border: none; }}")
-        fora.addWidget(card)
-        lay = W.QVBoxLayout(card)
-        lay.setContentsMargins(22, 18, 22, 18)
-        lay.setSpacing(10)
-        lay.addWidget(label(titulo, "PanelTitle"))
-        corpo = label(texto, "Hint", wrap=True)
-        lay.addWidget(corpo)
-        rod = W.QHBoxLayout()
-        rod.addStretch(1)
-        bt_nao = W.QPushButton("Cancelar")
-        bt_sim = W.QPushButton(botao)
-        bt_nao.setStyleSheet(f"background:transparent; color:{t['ink']}; border:1px solid {t['border']};"
-                             f"border-radius:8px; padding:7px 14px; font-weight:600;")
-        bt_sim.setStyleSheet(f"background:{t['accent']}; color:#fff; border:none; border-radius:8px;"
-                             f"padding:8px 18px; font-weight:600;")
-        for b in (bt_nao, bt_sim):
-            b.setCursor(Qt.CursorShape.PointingHandCursor)
-        bt_sim.setDefault(True)
-        bt_nao.clicked.connect(self.reject)
-        bt_sim.clicked.connect(self.accept)
-        rod.addWidget(bt_nao)
-        rod.addWidget(bt_sim)
-        lay.addLayout(rod)
-        self.setMinimumWidth(420)
-        self.adjustSize()
-
-    def exec_central(self) -> int:
-        janela = self.parent().window()
-        veu = W.QWidget(janela)
-        veu.setStyleSheet("background: rgba(6, 12, 36, 110);")
-        veu.setGeometry(janela.rect())
-        veu.show()
-        self.move(janela.frameGeometry().center() - QtCore.QPoint(self.width() // 2, self.height() // 2))
-        try:
-            return self.exec()
-        finally:
-            veu.deleteLater()
-
-
-def confirmar(parent, titulo: str, texto: str, botao: str) -> bool:
-    return bool(DialogoConfirmar(parent, titulo, texto, botao).exec_central())
-
-
-class ResumoAtivos(W.QFrame):
-```
-
-### 3.3 Campos do lançamento (`def _parametros_manual`, logo depois do campo Posição)
-
-**Procure:**
-
-```python
-        self.f_fonte = Field("Posição (SAC)", fonte, self._hint_fonte(0))
-        body.addWidget(self.f_fonte)
-```
-
-**Troque por:**
-
-```python
-        self.f_fonte = Field("Posição (SAC)", fonte, self._hint_fonte(0))
-        body.addWidget(self.f_fonte)
-
-        # Lançamento (opcional): código e descrição do evento, para usar a mesma lógica em PDD etc.
-        lanc = W.QWidget()
-        ll = W.QHBoxLayout(lanc)
-        ll.setContentsMargins(0, 0, 0, 0)
-        ll.setSpacing(6)
-        self.ed_cod = W.QLineEdit()
-        self.ed_cod.setPlaceholderText(P.COD_LANC)
-        self.ed_cod.setToolTip("Código do lançamento (coluna 5 do MTCAIXA). Em branco: " + P.COD_LANC)
-        self.ed_cod.setValidator(QtGui.QRegularExpressionValidator(QtCore.QRegularExpression(r"[0-9]{0,6}"),
-                                                                   self.ed_cod))
-        self.ed_cod.setFixedWidth(72)
-        self.ed_desc = W.QLineEdit()
-        self.ed_desc.setPlaceholderText(P.DESC_EVENTO)
-        self.ed_desc.setToolTip("Descrição do evento (coluna 6 do MTCAIXA). Em branco: " + P.DESC_EVENTO)
-        self.ed_desc.setMaxLength(60)
-        self.ed_desc.setValidator(QtGui.QRegularExpressionValidator(QtCore.QRegularExpression(r"[^\t;|]{0,60}"),
-                                                                    self.ed_desc))
-        fonte_desc = self.ed_desc.font()
-        fonte_desc.setCapitalization(QtGui.QFont.Capitalization.AllUppercase)
-        self.ed_desc.setFont(fonte_desc)
-        for ed in (self.ed_cod, self.ed_desc):
-            ed.setFixedHeight(ALTURA_LINHA_ATIVO)
-            ed.textChanged.connect(self._lancamento_mudou)
-        ll.addWidget(self.ed_cod)
-        ll.addWidget(self.ed_desc, 1)
-        self.f_lanc = Field("Lançamento (opcional)", lanc,
-                            HINT_LANCAMENTO.format(cod=P.COD_LANC, desc=P.DESC_EVENTO))
-        body.addWidget(self.f_lanc)
-```
-
-### 3.4 Métodos novos `_lancamento` e `_lancamento_mudou` (logo antes de `def _hint_fonte`)
-
-**Procure:**
-
-```python
-    def _hint_fonte(self, i: int) -> str:
-```
-
-**Troque por:**
-
-```python
-    def _lancamento(self) -> tuple[str, str]:
-        """(descrição, código) informados no manual. Vazio = padrão (PAGAMENTO DE PRÊMIO / 960)."""
-        return " ".join(self.ed_desc.text().upper().split()), self.ed_cod.text().strip()
-
-    def _lancamento_mudou(self):
-        """Só muda o texto do MTCAIXA: atualiza a prévia na hora, sem precisar calcular de novo."""
-        desc, cod = self._lancamento()
-        P = self.P
-        aviso = ""
-        if desc or cod:
-            aviso = f"Vai lançar com código {cod or P.COD_LANC} e descrição \"{desc or P.DESC_EVENTO} <tipo> <ativo>\"."
-        self.f_lanc.set_hint(aviso or HINT_LANCAMENTO.format(cod=P.COD_LANC, desc=P.DESC_EVENTO))
-        res = self._res_manual
-        if res is not None:
-            res.descricao, res.codigo = desc, cod
-            if self._estado_m[1] == "ok":      # já tinha gravado: o arquivo está com o lançamento antigo
-                self._estado_m = ("O lançamento mudou depois de gravar. Clique em Gerar MTCAIXA de novo.", "warn")
-                self._pintar_status_m()
-            base = self.fil_m.escolha(0)
-            self._preencher_m_linhas(None if base in (None, "Todas") else base)
-
-    def _hint_fonte(self, i: int) -> str:
-```
-
-### 3.5 Botão "Tirar todas" na barra de filtro da Prévia (`def _aba_previa`)
-
-**Procure:**
-
-```python
-        self.fil_m.extras.addWidget(self.seg_vis)
-```
-
-**Troque por:**
-
-```python
-        self.bt_m_tirar = W.QPushButton("Tirar todas")
-        self.bt_m_tirar.setToolTip("Tira do MTCAIXA todas as linhas que estão aparecendo (respeita o filtro de base)")
-        self.bt_m_tirar.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.bt_m_tirar.clicked.connect(self._tirar_todas)
-        self.fil_m.extras.addWidget(self.bt_m_tirar)
-        self.fil_m.extras.addSpacing(8)
-        self.fil_m.extras.addWidget(self.seg_vis)
-```
-
-### 3.6 Botão "Incluir todas" em Fora do MTCAIXA (`def _aba_sem_posicao`)
-
-**Procure:**
-
-```python
-        lay.addWidget(self.cx_m_sem)
-```
-
-**Troque por:**
-
-```python
-        lay.addWidget(self.cx_m_sem)
-        barra = W.QHBoxLayout()
-        barra.setSpacing(8)
-        self.lb_m_fora = label("", "Hint")
-        barra.addWidget(self.lb_m_fora, 1)
-        self.bt_m_incluir = W.QPushButton("Incluir todas")
-        self.bt_m_incluir.setToolTip("Leva todas as operações desta aba para a Prévia, com a quantidade da última posição")
-        self.bt_m_incluir.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.bt_m_incluir.clicked.connect(self._incluir_todas)
-        barra.addWidget(self.bt_m_incluir)
-        lay.addLayout(barra)
-```
-
-### 3.7 Começo de `def _mostrar_manual`
-
-**Procure:**
-
-```python
-    def _mostrar_manual(self, res, novo: bool = True):
-        self._res_manual = res
-```
-
-**Troque por:**
-
-```python
-    def _mostrar_manual(self, res, novo: bool = True):
-        self._res_manual = res
-        res.descricao, res.codigo = self._lancamento()
-```
-
-### 3.8 Contagem do "Tirar todas" (`def _filtrar_m`)
-
-**Procure:**
-
-```python
-            self.tb_m.setRowHidden(r, base is not None and l.base != base)
-        self._preencher_m_linhas(base)
-```
-
-**Troque por:**
-
-```python
-            self.tb_m.setRowHidden(r, base is not None and l.base != base)
-        n = sum(1 for l in res.linhas if base in (None, l.base))
-        self.bt_m_tirar.setText(f"Tirar todas{' do ' + base if base else ''} ({n})")
-        self.bt_m_tirar.setEnabled(n > 0)
-        self._preencher_m_linhas(base)
-```
-
-### 3.9 Contagem do "Incluir todas" (fim do `def _preencher_m_sem`)
-
-**Procure:**
-
-```python
-        self._preenchendo = False
-        tb.verticalScrollBar().setValue(rolagem)
-        self.v_m_sem.set_vazio(False)
-```
-
-**Troque por:**
-
-```python
-        self._preenchendo = False
-        tb.verticalScrollBar().setValue(rolagem)
-        n = sum(1 for f in self._fora_lista if f["op"] is not None)
-        self.bt_m_incluir.setText(f"Incluir todas ({n})")
-        self.bt_m_incluir.setEnabled(n > 0)
-        self.lb_m_fora.setText("Marque a caixinha de uma operação para incluir só ela, ou inclua todas de uma vez."
-                               if n else "Nenhuma operação para incluir.")
-        self.v_m_sem.set_vazio(False)
-```
-
-### 3.10 Métodos novos `_incluir_todas` e `_tirar_todas` (logo antes de `def _aplicar_mudanca`)
-
-**Procure:**
-
-```python
-    def _aplicar_mudanca(self):
-```
-
-**Troque por:**
-
-```python
-    def _incluir_todas(self):
-        """Leva para a Prévia todas as operações de Fora do MTCAIXA (com confirmação)."""
-        if self._res_manual is None:
-            return
-        ops = [f["op"] for f in self._fora_lista if f["op"] is not None]
-        if not ops:
-            return
-        if not confirmar(self, "Incluir todas no MTCAIXA?",
-                         f"{len(ops)} operação(ões) vão para a Prévia com a quantidade da última posição.\n"
-                         f"Se mudar de ideia, dá para tirar depois na Prévia.", f"Incluir {len(ops)}"):
-            return
-        for o in ops:
-            o.decisao = None if o.entra_padrao else True
-        self.console.log(f"Você incluiu no MTCAIXA todas as {len(ops)} operação(ões) de Fora do MTCAIXA", "step")
-        self._aplicar_mudanca()
-
-    def _tirar_todas(self):
-        """Tira do MTCAIXA todas as linhas que estão aparecendo na Prévia (respeita o filtro de base)."""
-        res = self._res_manual
-        if res is None:
-            return
-        base = self.fil_m.escolha(0)
-        base = None if base in (None, "Todas") else base
-        linhas = [l for l in res.linhas if base in (None, l.base)]
-        if not linhas:
-            return
-        onde = f" do {base}" if base else ""
-        if not confirmar(self, f"Tirar todas{onde} do MTCAIXA?",
-                         f"{len(linhas)} linha(s){onde} vão para Fora do MTCAIXA.\n"
-                         f"Se mudar de ideia, dá para incluir de novo por lá.", f"Tirar {len(linhas)}"):
-            return
-        for l in linhas:
-            for o in l.ops:
-                o.decisao = None if not o.entra_padrao else False
-        self.console.log(f"Você tirou do MTCAIXA {len(linhas)} linha(s){onde}", "warn")
-        self._aplicar_mudanca()
-
-    def _aplicar_mudanca(self):
-```
-
-### 3.11 `def _gerar_manual`: registrar o lançamento no console
-
-**Procure:**
-
-```python
-        nomes = ", ".join(nome_curto(p) for p in gravados)
-        self._estado_m = (f"✓ Gravado às {datetime.now():%H:%M}: {nomes}", "ok")
-```
-
-**Troque por:**
-
-```python
-        nomes = ", ".join(nome_curto(p) for p in gravados)
-        desc, cod = self._lancamento()
-        if desc or cod:
-            self.console.log(f"MTCAIXA manual com lançamento {cod or self.P.COD_LANC} e descrição "
-                             f"\"{desc or self.P.DESC_EVENTO}\"", "warn")
-        self._estado_m = (f"✓ Gravado às {datetime.now():%H:%M}: {nomes}", "ok")
-```
-
-### 3.12 `def _restyle`: estilo dos campos e dos botões novos
-
-**Procure:**
-
-```python
-        self.bt_m_gerar.setStyleSheet(
-```
-
-**Troque por:**
-
-```python
-        campo = (f"QLineEdit {{ background:{t['field']}; border:1px solid {t['border']}; border-radius:6px;"
-                 f"padding:0 6px; color:{t['ink']}; font-size:12px; min-height:{ALTURA_LINHA_ATIVO - 2}px;"
-                 f"max-height:{ALTURA_LINHA_ATIVO - 2}px; }} QLineEdit:focus {{ border-color:{t['accent']}; }}")
-        for ed in (self.ed_cod, self.ed_desc):
-            ed.setStyleSheet(campo)
-        lote = (f"QPushButton {{ background:{t['surface']}; color:{t['accent_text']}; border:1px solid {t['accent']};"
-                f"border-radius:7px; padding:5px 12px; font-weight:600; font-size:12px; }}"
-                f"QPushButton:hover {{ background:{t['accent_soft']}; }}"
-                f"QPushButton:disabled {{ color:{t['ink_faint']}; border-color:{t['border']}; }}")
-        for b in (self.bt_m_tirar, self.bt_m_incluir):
-            b.setStyleSheet(lote)
-        self.bt_m_gerar.setStyleSheet(
+                        if hasattr(c.value, "year"):     # data no formato de parametros.FORMATO_CONFERENCIA
+                            c.number_format = ("MM/DD/YYYY" if str(P.FORMATO_CONFERENCIA).upper() == "US"
+                                               else "DD/MM/YYYY")
 ```
 
 ---
 
 ## Para conferir
 
-1. **Lançamento:** sem mexer nos campos, o arquivo sai igual a antes, com 960 e PAGAMENTO DE PRÊMIO. Com código e descrição preenchidos, "Linhas do MTCAIXA" muda na hora, e o arquivo gravado sai com as colunas 5 e 6 novas.
-2. **Incluir todas:** em Fora do MTCAIXA, clique em "Incluir todas (N)" e confirme. Tudo vai para a Prévia como "✓ Incluída por você".
-3. **Tirar todas:** na Prévia, com LZ marcado no filtro, clique em "Tirar todas do LZ (N)" e confirme. Só as do LZ saem.
-4. **Cancelar:** nos dois casos, não muda nada.
+1. **CSV:** calcule uma prévia manual e clique em Exportar CSV. Ao abrir no Excel, as colunas vêm separadas, os números como número (`185.18`) e as datas como data (`01/15/2027`).
+2. **Excel de conferência:** as datas aparecem como `MM/DD/YYYY`.
+3. **MTCAIXA:** gere o MTCAIXA e confira que o arquivo continua igual a antes.
