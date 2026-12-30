@@ -1,36 +1,50 @@
-# Arquivos de conferência: decimal com ponto, data brasileira
+# Arquivos de conferência: decimal com ponto e data brasileira (guia único)
 
-**Ajuste:** o padrão da sua máquina é **decimal com ponto e data brasileira**. Agora o formato da data é um parâmetro separado do formato dos números:
+**Ponto de partida:** a versão com o **PU negativo**. Este guia **substitui** os dois anteriores (`PREMIO_CONFERENCIA_FORMATO_US` e `PREMIO_CONFERENCIA_DATA_BR`). Não aplique nenhum deles.
 
-| | Como sai |
+**Como os arquivos de conferência passam a sair** (no padrão da sua máquina):
+
+| | Antes | Agora |
+|---|---|---|
+| Separador de colunas do CSV | `;` | `,` |
+| Número | `1.234,56` | `1234.56` (ponto decimal, sem milhar) |
+| Data | `15/01/2027` | `15/01/2027` (continua dia/mês/ano) |
+
+- **Vale para:**
+  - os CSVs do radar, das posições sem operação e da prévia manual;
+  - as datas do Excel de conferência. Os números do Excel já seguiam o padrão da máquina.
+- **Não vale para o MTCAIXA:** ele continua como está.
+- **Os dois parâmetros novos ficam no `parametros.py`:**
+  - `FORMATO_CONFERENCIA = "US"`: números com ponto e colunas separadas por `,`. Use `"BR"` para voltar ao `1.234,56` com `;`.
+  - `DATA_CONFERENCIA = "%d/%m/%Y"`: data dia/mês/ano. Use `"%m/%d/%Y"` para mês/dia.
+
+## Arquivos
+
+| Arquivo | O que fazer |
 |---|---|
-| Separador de colunas do CSV | `,` |
-| Número | `1234.56` (ponto decimal, sem milhar) |
-| Data | `15/01/2027` (dia/mês/ano) |
+| `tasks/premio/parametros.py` | 1 trecho |
+| `tasks/premio/saida.py` | 4 trechos (funções inteiras) |
+| `tasks/premio/conferencia.py` | 1 trecho |
 
-- **Números:** `FORMATO_CONFERENCIA = "US"` agora cuida só dos números e do separador de colunas.
-- **Datas:** `DATA_CONFERENCIA = "%d/%m/%Y"` é novo e cuida das datas, tanto nos CSVs quanto no Excel de conferência. Para mês/dia, troque por `"%m/%d/%Y"`.
-- **MTCAIXA:** não muda.
-
-São 3 trechos: um em cada arquivo. Em cada passo: **procure** o primeiro bloco e **troque** pelo segundo.
+Em cada passo: **procure** o primeiro bloco e **troque** pelo segundo.
 
 ---
 
-## 1. `tasks/premio/parametros.py`: Bloco do formato de conferência
+## 1. `tasks/premio/parametros.py`
+
+### 1.1 Logo abaixo da linha `SEP_DECIMAL = ...`
 
 **Procure:**
 
 ```python
-# Formato dos arquivos de CONFERÊNCIA (CSVs do radar, sem operação e prévia manual; Excel de conferência).
-# Não vale para o MTCAIXA (esse segue FORMATO_DATA e SEP_DECIMAL acima).
-#   "US": separador de colunas ",", número 1234.56 (sem milhar), data MM/DD/YYYY
-#   "BR": separador de colunas ";", número 1.234,56, data DD/MM/YYYY
-FORMATO_CONFERENCIA = "US"
+SEP_DECIMAL = ","           # separador decimal do valor no MTCAIXA ("," ou ".")
 ```
 
 **Troque por:**
 
 ```python
+SEP_DECIMAL = ","           # separador decimal do valor no MTCAIXA ("," ou ".")
+
 # Formato dos arquivos de CONFERÊNCIA (CSVs do radar, sem operação e prévia manual; Excel de conferência).
 # Não vale para o MTCAIXA (esse segue FORMATO_DATA e SEP_DECIMAL acima).
 # Números e separador de colunas:
@@ -41,32 +55,232 @@ FORMATO_CONFERENCIA = "US"
 DATA_CONFERENCIA = "%d/%m/%Y"
 ```
 
-## 2. `tasks/premio/saida.py`: `def _d` (substitua a função inteira)
+## 2. `tasks/premio/saida.py`
+
+### 2.1 Funções de formato + `def _gravar_csv` (substitua a função `_gravar_csv` inteira por este bloco)
 
 **Procure:**
 
 ```python
-def _d(data) -> str:
-    """Data do CSV de conferência. US: MM/DD/YYYY. BR: DD/MM/YYYY."""
-    return data.strftime("%m/%d/%Y" if _us() else "%d/%m/%Y") if data else ""
+def _gravar_csv(caminho: Path, cabecalho: list[str], linhas: list[list]) -> Path:
+    try:
+        with open(caminho, "w", encoding="cp1252", errors="replace", newline="") as fh:
+            w = csv.writer(fh, delimiter=";")
+            w.writerow(cabecalho)
+            w.writerows(linhas)
+    except PermissionError:
+        raise Falha(f"Não foi possível gravar {nome_curto(caminho)}. Se ele estiver aberto, feche e tente de novo.") from None
+    return caminho
 ```
 
 **Troque por:**
 
 ```python
+# ---------------------------------------------------------------------------
+# Formato dos arquivos de conferência (parametros.FORMATO_CONFERENCIA: "US" ou "BR")
+# ---------------------------------------------------------------------------
+def _us() -> bool:
+    return str(getattr(P, "FORMATO_CONFERENCIA", "BR")).strip().upper() == "US"
+
+
+def _n(valor, casas: int = 2) -> str:
+    """Número do CSV de conferência. US: 1234.56 (sem milhar). BR: 1.234,56."""
+    if valor is None:
+        return ""
+    return f"{Decimal(valor):.{casas}f}" if _us() else fmt_num(valor, casas)
+
+
+def _q(valor) -> str:
+    """Quantidade do CSV de conferência (casas só se tiver fração). US: 1500.5. BR: 1.500,5."""
+    if valor is None:
+        return ""
+    if not _us():
+        return fmt_qtd(valor)
+    v = Decimal(valor)
+    return str(int(v)) if v == v.to_integral_value() else format(v.normalize(), "f")
+
+
 def _d(data) -> str:
     """Data do CSV de conferência, no formato de parametros.DATA_CONFERENCIA (padrão DD/MM/YYYY)."""
     return data.strftime(getattr(P, "DATA_CONFERENCIA", "%d/%m/%Y")) if data else ""
+
+
+def _gravar_csv(caminho: Path, cabecalho: list[str], linhas: list[list]) -> Path:
+    try:
+        with open(caminho, "w", encoding="cp1252", errors="replace", newline="") as fh:
+            w = csv.writer(fh, delimiter="," if _us() else ";")
+            w.writerow(cabecalho)
+            w.writerows(linhas)
+    except PermissionError:
+        raise Falha(f"Não foi possível gravar {nome_curto(caminho)}. Se ele estiver aberto, feche e tente de novo.") from None
+    return caminho
 ```
 
-## 3. `tasks/premio/conferencia.py`: Formato da data no Excel (dentro de `def gravar_excel`)
+### 2.2 `def gravar_radar` (substitua a função inteira)
 
 **Procure:**
 
 ```python
-                        if hasattr(c.value, "year"):     # data no formato de parametros.FORMATO_CONFERENCIA
-                            c.number_format = ("MM/DD/YYYY" if str(P.FORMATO_CONFERENCIA).upper() == "US"
-                                               else "DD/MM/YYYY")
+def gravar_radar(radar: list, pasta: Path | None = None) -> Path:
+    pasta = pasta or pasta_saida()
+    cab = ["base", "conta", "titulo", "carteira", "qt_cetip", "qt_pos", "dif_qt", "valor_cetip",
+           "teorico", "dif_valor", "pu_premio", "n_trades", "operacoes", "status", "lancado",
+           "valor_lancado", "obs"]
+    linhas = []
+    for r in radar:
+        dif_valor = (r.valor_cetip - r.teorico) if (r.valor_cetip is not None and r.teorico is not None) else None
+        linhas.append([
+            r.base, r.conta, r.titulo, r.carteira,
+            "" if r.qtd_cetip is None else fmt_qtd(r.qtd_cetip),
+            "" if r.qtd_pos is None else fmt_qtd(r.qtd_pos),
+            "" if r.dif_qtd is None else fmt_qtd(r.dif_qtd),
+            "" if r.valor_cetip is None else fmt_num(r.valor_cetip),
+            "" if r.teorico is None else fmt_num(r.teorico),
+            "" if dif_valor is None else fmt_num(dif_valor),
+            "" if r.pu is None else fmt_num(r.pu, 8),
+            len(r.trades),
+            " | ".join(f"{t.operacao}:{fmt_qtd(t.qtd)}" for t in r.trades),
+            ROTULO[r.status], "S" if r.lanca else "N",
+            "" if r.valor_lancado is None else fmt_num(r.valor_lancado),
+            r.obs,
+        ])
+    return _gravar_csv(pasta / P.NOME_RADAR.format(carimbo=carimbo()), cab, linhas)
+```
+
+**Troque por:**
+
+```python
+def gravar_radar(radar: list, pasta: Path | None = None) -> Path:
+    pasta = pasta or pasta_saida()
+    cab = ["base", "conta", "titulo", "carteira", "qt_cetip", "qt_pos", "dif_qt", "valor_cetip",
+           "teorico", "dif_valor", "pu_premio", "n_trades", "operacoes", "status", "lancado",
+           "valor_lancado", "obs"]
+    linhas = []
+    for r in radar:
+        dif_valor = (r.valor_cetip - r.teorico) if (r.valor_cetip is not None and r.teorico is not None) else None
+        linhas.append([
+            r.base, r.conta, r.titulo, r.carteira,
+            "" if r.qtd_cetip is None else _q(r.qtd_cetip),
+            "" if r.qtd_pos is None else _q(r.qtd_pos),
+            "" if r.dif_qtd is None else _q(r.dif_qtd),
+            "" if r.valor_cetip is None else _n(r.valor_cetip),
+            "" if r.teorico is None else _n(r.teorico),
+            "" if dif_valor is None else _n(dif_valor),
+            "" if r.pu is None else _n(r.pu, 8),
+            len(r.trades),
+            " | ".join(f"{t.operacao}:{_q(t.qtd)}" for t in r.trades),
+            ROTULO[r.status], "S" if r.lanca else "N",
+            "" if r.valor_lancado is None else _n(r.valor_lancado),
+            r.obs,
+        ])
+    return _gravar_csv(pasta / P.NOME_RADAR.format(carimbo=carimbo()), cab, linhas)
+```
+
+### 2.3 `def gravar_sem_operacao` (substitua a função inteira)
+
+**Procure:**
+
+```python
+def gravar_sem_operacao(sem_operacao: list, pasta: Path | None = None) -> Path:
+    """Uma linha por trade, com a quantidade e o teórico da carteira + título repetidos."""
+    pasta = pasta or pasta_saida()
+    cab = ["base", "carteira", "titulo", "conta_cetip", "codigo_operacao", "qtd_total",
+           "qtd_carteira_titulo", "pu_premio", "teorico_carteira_titulo"]
+    linhas = []
+    for s in sem_operacao:
+        for t in s.trades:
+            linhas.append([s.base, s.carteira, s.titulo, t.conta, t.operacao, fmt_qtd(t.qtd),
+                           fmt_qtd(s.qtd), "" if s.pu is None else fmt_num(s.pu, 8),
+                           "" if s.teorico is None else fmt_num(s.teorico)])
+    return _gravar_csv(pasta / P.NOME_SEM_OPERACAO.format(carimbo=carimbo()), cab, linhas)
+```
+
+**Troque por:**
+
+```python
+def gravar_sem_operacao(sem_operacao: list, pasta: Path | None = None) -> Path:
+    """Uma linha por trade, com a quantidade e o teórico da carteira + título repetidos."""
+    pasta = pasta or pasta_saida()
+    cab = ["base", "carteira", "titulo", "conta_cetip", "codigo_operacao", "qtd_total",
+           "qtd_carteira_titulo", "pu_premio", "teorico_carteira_titulo"]
+    linhas = []
+    for s in sem_operacao:
+        for t in s.trades:
+            linhas.append([s.base, s.carteira, s.titulo, t.conta, t.operacao, _q(t.qtd),
+                           _q(s.qtd), "" if s.pu is None else _n(s.pu, 8),
+                           "" if s.teorico is None else _n(s.teorico)])
+    return _gravar_csv(pasta / P.NOME_SEM_OPERACAO.format(carimbo=carimbo()), cab, linhas)
+```
+
+### 2.4 `def gravar_manual_csv` (substitua a função inteira; é a última do arquivo)
+
+**Procure:**
+
+```python
+def gravar_manual_csv(res) -> Path:
+    """Prévia como está na tela (com o que você incluiu ou tirou), o que ficou fora e as posições zeradas."""
+    cab = ["base", "carteira", "ativo", "tipo_ativo", "pagamento", "posicao", "qtd_total", "trades",
+           "pu_premio", "valor", "situacao", "obs"]
+    linhas = []
+    for l in res.linhas:
+        linhas.append([l.base, l.carteira, l.ativo, l.tipo_ativo, l.data.strftime("%d/%m/%Y"), l.posicao,
+                       fmt_qtd(l.qtd), l.trades, fmt_num(l.pu, 8), fmt_num(l.valor), l.situacao, l.obs])
+    pus = {a.ativo: a for a in res.ativos}
+    for f in res.fora:
+        a = pus.get(f["ativo"])
+        linhas.append([f["base"], f["carteira"], f["ativo"], "", a.data.strftime("%d/%m/%Y") if a else "",
+                       f["posicao"], fmt_qtd(f["qtd"]) if f["qtd"] is not None else "", 0,
+                       fmt_num(a.pu, 8) if a else "", "", "FORA",
+                       (f"op {f['operacao']}: " if f["operacao"] else "") + f["motivo"]])
+    for z in getattr(res, "zeradas", []):
+        a = pus.get(z["ativo"])
+        linhas.append([z["base"], z["carteira"], z["ativo"], "", a.data.strftime("%d/%m/%Y") if a else "", "",
+                       fmt_qtd(z["liquido"]), z["n_ops"], fmt_num(a.pu, 8) if a else "", "", "ZERADA",
+                       f"{z['motivo']} (positivo {fmt_qtd(z['positivo'])}, negativo {fmt_qtd(z['negativo'])}; "
+                       f"lastros {z['lastros']})"])
+    pasta = pasta_saida() / P.PASTA_MANUAL if P.PASTA_MANUAL else pasta_saida()
+    pasta.mkdir(parents=True, exist_ok=True)
+    return _gravar_csv(pasta / P.NOME_MANUAL_CSV.format(carimbo=carimbo()), cab, linhas)
+```
+
+**Troque por:**
+
+```python
+def gravar_manual_csv(res) -> Path:
+    """Prévia como está na tela (com o que você incluiu ou tirou), o que ficou fora e as posições zeradas."""
+    cab = ["base", "carteira", "ativo", "tipo_ativo", "pagamento", "posicao", "qtd_total", "trades",
+           "pu_premio", "valor", "situacao", "obs"]
+    linhas = []
+    for l in res.linhas:
+        linhas.append([l.base, l.carteira, l.ativo, l.tipo_ativo, _d(l.data), l.posicao,
+                       _q(l.qtd), l.trades, _n(l.pu, 8), _n(l.valor), l.situacao, l.obs])
+    pus = {a.ativo: a for a in res.ativos}
+    for f in res.fora:
+        a = pus.get(f["ativo"])
+        linhas.append([f["base"], f["carteira"], f["ativo"], "", _d(a.data) if a else "",
+                       f["posicao"], _q(f["qtd"]) if f["qtd"] is not None else "", 0,
+                       _n(a.pu, 8) if a else "", "", "FORA",
+                       (f"op {f['operacao']}: " if f["operacao"] else "") + f["motivo"]])
+    for z in getattr(res, "zeradas", []):
+        a = pus.get(z["ativo"])
+        linhas.append([z["base"], z["carteira"], z["ativo"], "", _d(a.data) if a else "", "",
+                       _q(z["liquido"]), z["n_ops"], _n(a.pu, 8) if a else "", "", "ZERADA",
+                       f"{z['motivo']} (positivo {_q(z['positivo'])}, negativo {_q(z['negativo'])}; "
+                       f"lastros {z['lastros']})"])
+    pasta = pasta_saida() / P.PASTA_MANUAL if P.PASTA_MANUAL else pasta_saida()
+    pasta.mkdir(parents=True, exist_ok=True)
+    return _gravar_csv(pasta / P.NOME_MANUAL_CSV.format(carimbo=carimbo()), cab, linhas)
+```
+
+## 3. `tasks/premio/conferencia.py`
+
+### 3.1 Formato da data no Excel (dentro de `def gravar_excel`)
+
+**Procure:**
+
+```python
+                        if hasattr(c.value, "year"):
+                            c.number_format = "DD/MM/YYYY"
 ```
 
 **Troque por:**
@@ -81,4 +295,6 @@ def _d(data) -> str:
 
 ## Para conferir
 
-Exporte o CSV da prévia manual. A linha deve sair assim: `LZ,FUNDO_A,CRI019000AB,CRI-I,15/01/2027,D-1,1500,1,0.12345678,185.18,...` No Excel de conferência, as datas aparecem como `DD/MM/YYYY`.
+1. **CSV da prévia manual:** exporte. A linha deve sair assim: `LZ,FUNDO_A,CRI019000AB,CRI-I,15/01/2027,D-1,1500,1,0.12345678,185.18,EM_DIA,...` Ao abrir no Excel, as colunas vêm separadas e os números como número.
+2. **Excel de conferência:** as datas aparecem como `DD/MM/YYYY`.
+3. **MTCAIXA:** continua igual a antes.
